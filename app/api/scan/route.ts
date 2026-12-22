@@ -42,6 +42,7 @@ export async function POST(req: Request) {
       "- quote: an EXACT short substring copied verbatim from the user's draft (3 to 18 words).",
       "- type: strictly one of 'backed', 'needs_proof', 'conflict', or 'repeated'.",
       "- note: a tentative, neutral structural cue or short question of AT MOST 12 words (never rewrite the user's sentence).",
+      "Quotes MUST NOT overlap with each other.",
       "Prefer surfacing at least 1 'backed' (if they gave a reason) and 1-3 gentle improvement flags.",
     ].join("\n");
 
@@ -93,6 +94,7 @@ export async function POST(req: Request) {
     const rawFlags = Array.isArray(parsed.flags) ? parsed.flags : [];
 
     const lowerDraft = draft.toLowerCase();
+    const seenRanges: { start: number; end: number }[] = [];
     const cleaned = rawFlags
       .filter((f) => typeof f.quote === "string" && typeof f.note === "string")
       .map((f, idx) => {
@@ -108,7 +110,16 @@ export async function POST(req: Request) {
           note: noteWords.join(" "),
         };
       })
-      .filter((f) => f.quote.length >= 4 && lowerDraft.includes(f.quote.toLowerCase()))
+      .filter((f) => {
+        if (f.quote.length < 4) return false;
+        const start = lowerDraft.indexOf(f.quote.toLowerCase());
+        if (start === -1) return false;
+        const end = start + f.quote.length;
+        const overlaps = seenRanges.some((r) => start < r.end && end > r.start);
+        if (overlaps) return false;
+        seenRanges.push({ start, end });
+        return true;
+      })
       .slice(0, 4);
 
     return NextResponse.json({ flags: cleaned });
