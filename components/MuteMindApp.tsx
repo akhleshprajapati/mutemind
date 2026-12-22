@@ -84,10 +84,10 @@ const COMPASS_ITEMS: {
 ];
 
 const SAMPLE_DRAFTS: Record<string, string> = {
-  devices:
-    "Universities should completely ban all laptops and phones inside lecture halls because screens always ruin student focus. When students sit without devices, everyone pays attention and learns much faster. Some students might prefer digital notes, though paper is always better anyway. A total ban is the only way to keep classrooms disciplined and distraction-free.",
-  exams:
-    "Universities should replace every take-home essay with handwritten exams because students now use AI for everything. Handwritten exams guarantee 100% fair grading and prove what a student actually knows. Although typing is common in modern jobs, colleges should only test unaided writing by hand. Every department should switch immediately so cheating disappears completely.",
+  attendance:
+    "Colleges should completely cancel mandatory attendance because AI note-takers capture every lecture perfectly anyway. Sitting in a classroom wastes commute time when students can just read an AI summary at home. Although some students like talking to professors in person, online summaries always give the exact same learning. Every college should make all classes optional immediately.",
+  ai_projects:
+    "Colleges should strictly ban all AI tools on group projects and take-home assignments because students who use AI never learn anything. A complete ban guarantees fair grading for everyone who does honest work. Even though some companies ask for AI skills during placements, universities should block AI completely and rely on detectors to catch every rule-breaker.",
 };
 
 function renderHighlightedDraft(
