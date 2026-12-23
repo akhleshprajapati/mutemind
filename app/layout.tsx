@@ -15,8 +15,24 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://mutemind.vercel.app"),
   title: "MuteMind — Quiet AI Workspace",
-  description: "Mute the AI. Amplify your own mind.",
+  description:
+    "AI that challenges your thinking without replacing it. Silent reasoning flags, thinking clues, and verified fact cards — zero AI essays.",
+  openGraph: {
+    type: "website",
+    url: "https://mutemind.vercel.app",
+    siteName: "MuteMind",
+    title: "MuteMind — Quiet AI Workspace",
+    description:
+      "AI that challenges your thinking without replacing it. Silent flags, thinking clues, and verified fact cards — 100% your own words.",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "MuteMind — Quiet AI Workspace",
+    description:
+      "AI that challenges your thinking without replacing it. Silent flags, thinking clues, and verified fact cards.",
+  },
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
@@ -25,7 +41,9 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       lang="en"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">{children}        <Analytics />
+      <body className="min-h-full flex flex-col">
+        {children}
+        <Analytics />
         <SpeedInsights />
       </body>
     </html>
