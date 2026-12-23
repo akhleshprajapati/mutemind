@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -10,6 +10,7 @@ import {
   Compass,
   Copy,
   Download,
+  Edit3,
   ExternalLink,
   Eye,
   Layers,
@@ -31,6 +32,8 @@ type TrackCode = "A" | "B" | "C" | "D";
 type TaskMode = "chat" | "mutemind";
 type Stage = "consent" | "task1" | "task2" | "transfer" | "done";
 type ToolChoice = "chat" | "mutemind" | "same";
+type MobilePane = "primary" | "secondary";
+type LadderTab = 1 | 2 | 3;
 
 interface ChatMsg {
   role: "user" | "assistant";
@@ -59,7 +62,7 @@ interface TaskResult {
   flagsKept: number;
   flagsDismissed: number;
   dismissReasonsSummary: string;
-  highestRungUsed: 1 | 2 | 3;
+  highestRungUsed: LadderTab;
   compassClicks: number;
   l3Opened: boolean;
   modelsUsed: string[];
@@ -127,7 +130,6 @@ interface SavedStudyState {
   stageStartMs: number | null;
   task1Result: TaskResult | null;
   task2Result: TaskResult | null;
-  // Active task state
   draft: string;
   initialDraft: string;
   preConfidence: number | null;
@@ -135,28 +137,30 @@ interface SavedStudyState {
   chatMessages: ChatMsg[];
   chatTurns: number;
   flags: Level1Flag[];
+  priorFlagsShown: number;
+  priorFlagsKept: number;
+  priorFlagsDismissed: number;
+  priorDismissReasons: string[];
   hasScanned: boolean;
   scanCount: number;
-  activeRung: 1 | 2 | 3;
-  highestRungUsed: 1 | 2 | 3;
+  activeRung: LadderTab;
+  highestRungUsed: LadderTab;
   activeCompass: CompassType | null;
   compassClicks: number;
   showL3Card: boolean;
   l3Opened: boolean;
   taskModels: string[];
-  // Transfer & reflection state
   transferAnswer: string;
   transferConfidence: number | null;
   preferredTool: ToolChoice | null;
   ownershipTool: ToolChoice | null;
   feedbackQuote: string;
-  // Final submission state
   finalPayload: FlatStudyPayload | null;
   savedToSheet: boolean;
   submitMessage: string;
 }
 
-const STORAGE_KEY = "mutemind_study_v2";
+const STORAGE_KEY = "mutemind_study_v3";
 const MIN_TASK_WORDS = 20;
 const MIN_TRANSFER_WORDS = 15;
 
@@ -284,9 +288,15 @@ function pickRandomTrack(): TrackCode {
   return TRACK_CODES[Math.floor(Math.random() * TRACK_CODES.length)];
 }
 
-function summarizeDismissReasons(flags: Level1Flag[]): string {
+function summarizeDismissReasons(
+  priorReasons: string[],
+  currentFlags: Level1Flag[]
+): string {
   const counts: Record<string, number> = {};
-  for (const f of flags) {
+  for (const r of priorReasons) {
+    counts[r] = (counts[r] ?? 0) + 1;
+  }
+  for (const f of currentFlags) {
     if (f.status === "dismissed") {
       const key = f.dismissReason ?? "unspecified";
       counts[key] = (counts[key] ?? 0) + 1;
@@ -389,18 +399,26 @@ export default function StudyFlow() {
   const [chatTurns, setChatTurns] = useState<number>(0);
 
   const [flags, setFlags] = useState<Level1Flag[]>([]);
+  const [priorFlagsShown, setPriorFlagsShown] = useState<number>(0);
+  const [priorFlagsKept, setPriorFlagsKept] = useState<number>(0);
+  const [priorFlagsDismissed, setPriorFlagsDismissed] = useState<number>(0);
+  const [priorDismissReasons, setPriorDismissReasons] = useState<string[]>([]);
   const [selectedFlagId, setSelectedFlagId] = useState<string | null>(null);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string>("");
   const [hasScanned, setHasScanned] = useState<boolean>(false);
   const [scanCount, setScanCount] = useState<number>(0);
-  const [activeRung, setActiveRung] = useState<1 | 2 | 3>(1);
-  const [highestRungUsed, setHighestRungUsed] = useState<1 | 2 | 3>(1);
+  const [activeRung, setActiveRung] = useState<LadderTab>(1);
+  const [highestRungUsed, setHighestRungUsed] = useState<LadderTab>(1);
   const [activeCompass, setActiveCompass] = useState<CompassType | null>(null);
   const [compassClicks, setCompassClicks] = useState<number>(0);
   const [showL3Card, setShowL3Card] = useState<boolean>(false);
   const [l3Opened, setL3Opened] = useState<boolean>(false);
   const [taskModels, setTaskModels] = useState<string[]>([]);
+
+  // Mobile UX state
+  const [mobilePane, setMobilePane] = useState<MobilePane>("primary");
+  const [quickEditOpen, setQuickEditOpen] = useState<boolean>(false);
 
   // Transfer & reflection state
   const [transferAnswer, setTransferAnswer] = useState<string>("");
@@ -420,9 +438,7 @@ export default function StudyFlow() {
   const [submitMessage, setSubmitMessage] = useState<string>("");
   const [copiedBackup, setCopiedBackup] = useState<boolean>(false);
 
-  const resultsRef = useRef<HTMLDivElement | null>(null);
-
-  // Restore saved study progress from localStorage so refreshes never lose answers
+  // Restore saved progress on mount
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -472,6 +488,18 @@ export default function StudyFlow() {
         }
         if (typeof saved.chatTurns === "number") setChatTurns(saved.chatTurns);
         if (Array.isArray(saved.flags)) setFlags(saved.flags);
+        if (typeof saved.priorFlagsShown === "number") {
+          setPriorFlagsShown(saved.priorFlagsShown);
+        }
+        if (typeof saved.priorFlagsKept === "number") {
+          setPriorFlagsKept(saved.priorFlagsKept);
+        }
+        if (typeof saved.priorFlagsDismissed === "number") {
+          setPriorFlagsDismissed(saved.priorFlagsDismissed);
+        }
+        if (Array.isArray(saved.priorDismissReasons)) {
+          setPriorDismissReasons(saved.priorDismissReasons);
+        }
         if (typeof saved.hasScanned === "boolean") {
           setHasScanned(saved.hasScanned);
         }
@@ -549,6 +577,10 @@ export default function StudyFlow() {
         chatMessages,
         chatTurns,
         flags,
+        priorFlagsShown,
+        priorFlagsKept,
+        priorFlagsDismissed,
+        priorDismissReasons,
         hasScanned,
         scanCount,
         activeRung,
@@ -588,6 +620,10 @@ export default function StudyFlow() {
     chatMessages,
     chatTurns,
     flags,
+    priorFlagsShown,
+    priorFlagsKept,
+    priorFlagsDismissed,
+    priorDismissReasons,
     hasScanned,
     scanCount,
     activeRung,
@@ -624,6 +660,10 @@ export default function StudyFlow() {
     setChatError("");
     setChatTurns(0);
     setFlags([]);
+    setPriorFlagsShown(0);
+    setPriorFlagsKept(0);
+    setPriorFlagsDismissed(0);
+    setPriorDismissReasons([]);
     setSelectedFlagId(null);
     setScanError("");
     setHasScanned(false);
@@ -635,6 +675,8 @@ export default function StudyFlow() {
     setShowL3Card(false);
     setL3Opened(false);
     setTaskModels([]);
+    setMobilePane("primary");
+    setQuickEditOpen(false);
   }
 
   function handleStartStudy() {
@@ -732,6 +774,22 @@ export default function StudyFlow() {
           prev.includes(data.modelUsed!) ? prev : [...prev, data.modelUsed!]
         );
       }
+      // Preserve cumulative flag telemetry before loading new scan flags
+      if (hasScanned && flags.length > 0) {
+        setPriorFlagsShown((prev) => prev + flags.length);
+        setPriorFlagsKept(
+          (prev) => prev + flags.filter((f) => f.status === "accepted").length
+        );
+        setPriorFlagsDismissed(
+          (prev) => prev + flags.filter((f) => f.status === "dismissed").length
+        );
+        const dismissedThisRound = flags
+          .filter((f) => f.status === "dismissed")
+          .map((f) => f.dismissReason ?? "unspecified");
+        if (dismissedThisRound.length > 0) {
+          setPriorDismissReasons((prev) => [...prev, ...dismissedThisRound]);
+        }
+      }
       const nextFlags: Level1Flag[] = (data.flags ?? []).map((f) => ({
         ...f,
         status: "pending",
@@ -741,13 +799,8 @@ export default function StudyFlow() {
       setHasScanned(true);
       setScanCount((prev) => prev + 1);
       setActiveRung(1);
-
-      setTimeout(() => {
-        resultsRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-        });
-      }, 120);
+      setMobilePane("secondary");
+      setQuickEditOpen(false);
     } catch {
       setScanError(
         "Network hiccup while scanning. Your text is saved — please tap again."
@@ -783,7 +836,7 @@ export default function StudyFlow() {
   function openCompass(key: CompassType) {
     setActiveCompass(key);
     setCompassClicks((prev) => prev + 1);
-    setActiveRung((prev) => (prev < 2 ? 2 : prev));
+    setActiveRung(2);
     setHighestRungUsed((prev) => (prev < 2 ? 2 : prev));
   }
 
@@ -792,6 +845,18 @@ export default function StudyFlow() {
     setL3Opened(true);
     setActiveRung(3);
     setHighestRungUsed(3);
+  }
+
+  function handleSelectLadderTab(tab: LadderTab) {
+    setActiveRung(tab);
+    if (tab === 2) {
+      setHighestRungUsed((prev) => (prev < 2 ? 2 : prev));
+    }
+    if (tab === 3) {
+      setShowL3Card(true);
+      setL3Opened(true);
+      setHighestRungUsed(3);
+    }
   }
 
   function handleCompleteActiveTask() {
@@ -803,6 +868,11 @@ export default function StudyFlow() {
     const durationSec = stageStartMs
       ? Math.max(1, Math.round((now - stageStartMs) / 1000))
       : 0;
+
+    const currentKept = flags.filter((f) => f.status === "accepted").length;
+    const currentDismissed = flags.filter(
+      (f) => f.status === "dismissed"
+    ).length;
 
     const result: TaskResult = {
       orderIndex: activeTaskIndex === 0 ? 1 : 2,
@@ -820,17 +890,18 @@ export default function StudyFlow() {
       postConfidence,
       chatTurns: activePlan.mode === "chat" ? chatTurns : 0,
       scanCount: activePlan.mode === "mutemind" ? scanCount : 0,
-      flagsShown: activePlan.mode === "mutemind" ? flags.length : 0,
+      flagsShown:
+        activePlan.mode === "mutemind" ? priorFlagsShown + flags.length : 0,
       flagsKept:
-        activePlan.mode === "mutemind"
-          ? flags.filter((f) => f.status === "accepted").length
-          : 0,
+        activePlan.mode === "mutemind" ? priorFlagsKept + currentKept : 0,
       flagsDismissed:
         activePlan.mode === "mutemind"
-          ? flags.filter((f) => f.status === "dismissed").length
+          ? priorFlagsDismissed + currentDismissed
           : 0,
       dismissReasonsSummary:
-        activePlan.mode === "mutemind" ? summarizeDismissReasons(flags) : "",
+        activePlan.mode === "mutemind"
+          ? summarizeDismissReasons(priorDismissReasons, flags)
+          : "",
       highestRungUsed: activePlan.mode === "mutemind" ? highestRungUsed : 1,
       compassClicks: activePlan.mode === "mutemind" ? compassClicks : 0,
       l3Opened: activePlan.mode === "mutemind" ? l3Opened : false,
@@ -1033,7 +1104,7 @@ export default function StudyFlow() {
   const matchedCard =
     activeTopic && activeCompass
       ? activeTopic.cards.find((c) => c.compass === activeCompass) ?? null
-      : null;
+      : activeTopic?.cards[0] ?? null;
 
   const currentWords = countWords(draft);
   const wordsRemaining = Math.max(0, MIN_TASK_WORDS - currentWords);
@@ -1062,19 +1133,19 @@ export default function StudyFlow() {
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Header */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
-              <Layers className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
+              <Layers className="h-4 w-4" />
             </div>
             <div>
               <h1 className="text-sm font-semibold tracking-tight text-slate-900">
                 MuteMind Student Study
               </h1>
               <p className="text-[11px] text-slate-500">
-                Anonymous ID: <span className="font-medium">{participantId}</span>
+                ID: <span className="font-medium">{participantId}</span>
                 {stage !== "consent" && stage !== "done" && (
-                  <span className="ml-2 text-emerald-700">· Auto-saved</span>
+                  <span className="ml-1.5 text-emerald-700">· Auto-saved</span>
                 )}
               </p>
             </div>
@@ -1108,7 +1179,7 @@ export default function StudyFlow() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 py-6">
+      <main className="mx-auto max-w-5xl px-4 py-5">
         {/* STAGE 0: CONSENT */}
         {stage === "consent" && (
           <section className="mx-auto max-w-2xl space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
@@ -1175,13 +1246,13 @@ export default function StudyFlow() {
           </section>
         )}
 
-        {/* STAGE 1 & 2: ACTIVE TASK (CHAT OR MUTEMIND) */}
+        {/* STAGE 1 & 2: ACTIVE TASK */}
         {(stage === "task1" || stage === "task2") &&
           activePlan &&
           activeTopic && (
-            <div className="space-y-5">
-              {/* Task Prompt Banner */}
-              <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+            <div className="space-y-4">
+              {/* Prompt Banner */}
+              <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3 py-1 text-xs font-medium text-white">
                     {activePlan.mode === "chat" ? (
@@ -1202,535 +1273,749 @@ export default function StudyFlow() {
                     {activeTopic.label}
                   </span>
                 </div>
-                <p className="text-sm leading-relaxed text-slate-800">
+                <p className="text-xs leading-relaxed text-slate-800 sm:text-sm">
                   {activeTopic.prompt}
                 </p>
               </section>
 
               {/* CHAT MODE */}
               {activePlan.mode === "chat" ? (
-                <div className="grid gap-5 lg:grid-cols-12">
-                  {/* Chat Assistant Column */}
-                  <section className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-6">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Normal Chat AI (Optional Helper)
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        Ask the chatbot anything you normally would — brainstorm,
-                        ask for points, or get a draft — then write your final
-                        paragraph on the right.
-                      </p>
-                    </div>
-
-                    <div className="max-h-72 min-h-[180px] space-y-2.5 overflow-y-auto rounded-lg bg-slate-50 p-3.5">
-                      {chatMessages.length === 0 ? (
-                        <p className="py-6 text-center text-xs text-slate-400">
-                          Type a message below to chat with the AI assistant.
-                        </p>
-                      ) : (
-                        chatMessages.map((m, idx) => (
-                          <div
-                            key={idx}
-                            className={`flex ${
-                              m.role === "user"
-                                ? "justify-end"
-                                : "justify-start"
-                            }`}
-                          >
-                            <div
-                              className={`max-w-[88%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
-                                m.role === "user"
-                                  ? "bg-slate-900 text-white"
-                                  : "border border-slate-200 bg-white text-slate-800"
-                              }`}
-                            >
-                              {m.content}
-                            </div>
-                          </div>
-                        ))
-                      )}
-                      {chatLoading && (
-                        <p className="text-xs text-slate-500">
-                          Chat AI is typing...
-                        </p>
-                      )}
-                    </div>
-
-                    {chatError && (
-                      <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                        <AlertCircle className="h-4 w-4 shrink-0" />
-                        {chatError}
-                      </div>
-                    )}
-
-                    <form onSubmit={handleSendChat} className="flex gap-2">
-                      <input
-                        type="text"
-                        value={chatInput}
-                        onChange={(e) => setChatInput(e.target.value)}
-                        placeholder="Ask Chat AI for ideas or a paragraph..."
-                        className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
-                      />
-                      <button
-                        type="submit"
-                        disabled={chatLoading || !chatInput.trim()}
-                        className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
-                      >
-                        <Send className="h-3.5 w-3.5" />
-                        Send
-                      </button>
-                    </form>
-                  </section>
-
-                  {/* Final Answer Box */}
-                  <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-6">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Your Final Paragraph
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        Write 2–4 short sentences (at least {MIN_TASK_WORDS}{" "}
-                        words) giving your clear stance, one point from the
-                        other side, and where you draw the line.
-                      </p>
-                    </div>
-
-                    <textarea
-                      rows={6}
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      placeholder={`Write your final answer here... (at least ${MIN_TASK_WORDS} words)`}
-                      className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
-                    />
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3">
-                      <div>
-                        <p className="text-xs font-semibold text-slate-800">
-                          How confident are you in your final answer? (1–5)
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          {currentWords} / {MIN_TASK_WORDS}+ words written
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setPostConfidence(n)}
-                            className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
-                              postConfidence === n
-                                ? "bg-slate-900 text-white"
-                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                            }`}
-                          >
-                            {n}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
+                <div className="space-y-3">
+                  {/* Mobile switcher for Chat vs Final Answer */}
+                  <div className="sticky top-[57px] z-10 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur lg:hidden">
                     <button
                       type="button"
-                      onClick={handleCompleteActiveTask}
-                      disabled={!canFinishTask}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                      onClick={() => setMobilePane("primary")}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                        mobilePane === "primary"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
                     >
-                      {activeTaskIndex === 0
-                        ? "Continue to Task 2"
-                        : "Continue to Final Check"}
-                      <ArrowRight className="h-4 w-4" />
+                      1. Chat AI ({chatTurns})
                     </button>
-                  </section>
-                </div>
-              ) : (
-                /* MUTEMIND MODE */
-                <div className="grid gap-5 lg:grid-cols-12">
-                  {/* Writing & Highlighting Column */}
-                  <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-                    <div>
-                      <h2 className="text-sm font-semibold text-slate-900">
-                        Step 1: Write Your Own Draft First
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        MuteMind never writes for you. Write 2–4 short sentences
-                        (at least {MIN_TASK_WORDS} words), rate your confidence,
-                        then click <strong>Check My Thinking</strong>.
-                      </p>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMobilePane("secondary")}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                        mobilePane === "secondary"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      2. Final Answer ({currentWords}w)
+                    </button>
+                  </div>
 
-                    <textarea
-                      rows={6}
-                      value={draft}
-                      onChange={(e) => setDraft(e.target.value)}
-                      placeholder={`Write your own view here... (at least ${MIN_TASK_WORDS} words)`}
-                      className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
-                    />
-
-                    {/* Pre-Scan Confidence */}
-                    <div
-                      className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-3 ${
-                        currentWords >= MIN_TASK_WORDS && preConfidence === null
-                          ? "border-amber-300 bg-amber-50/70"
-                          : "border-slate-200 bg-slate-50"
+                  <div className="grid gap-5 lg:grid-cols-12">
+                    <section
+                      className={`space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-6 ${
+                        mobilePane === "secondary" ? "hidden lg:block" : "block"
                       }`}
                     >
                       <div>
-                        <p className="text-xs font-semibold text-slate-800">
-                          Confidence BEFORE checking flags (1–5)
-                        </p>
-                        <p className="text-[11px] text-slate-500">
-                          1 = Guessing · 5 = Very sure ({currentWords} /{" "}
-                          {MIN_TASK_WORDS}+ words)
-                        </p>
-                      </div>
-                      <div className="flex items-center gap-1.5">
-                        {[1, 2, 3, 4, 5].map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setPreConfidence(n)}
-                            className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
-                              preConfidence === n
-                                ? "bg-slate-900 text-white"
-                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                            }`}
-                          >
-                            {n}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {scanError && (
-                      <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                        <AlertCircle className="h-4 w-4 shrink-0" />
-                        {scanError}
-                      </div>
-                    )}
-
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        onClick={handleScan}
-                        disabled={!canScan}
-                        className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        <Eye className="h-4 w-4" />
-                        {scanning
-                          ? "Scanning your draft..."
-                          : hasScanned
-                            ? "Re-Check My Thinking"
-                            : "Step 2: Check My Thinking"}
-                      </button>
-                      <p className="text-xs text-slate-500">
-                        {wordsRemaining > 0
-                          ? `Write ${wordsRemaining} more words to unlock scan.`
-                          : preConfidence === null
-                            ? "Pick your confidence (1–5) above to unlock scan."
-                            : !hasScanned
-                              ? "Ready! Click Check My Thinking to inspect your draft."
-                              : "Edit your paragraph above if you'd like, then pick final confidence below."}
-                      </p>
-                    </div>
-
-                    {hasScanned && (
-                      <div
-                        ref={resultsRef}
-                        className="space-y-3 border-t border-slate-200 pt-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                            Your Draft With Silent Flags
-                          </h3>
-                          <div className="flex flex-wrap gap-1 text-[10px]">
-                            {(Object.keys(FLAG_META) as FlagType[]).map((ft) => (
-                              <span
-                                key={ft}
-                                className={`rounded border px-1.5 py-0.5 ${FLAG_META[ft].badge}`}
-                              >
-                                {FLAG_META[ft].symbol} {FLAG_META[ft].label}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-sm">
-                          {renderHighlightedDraft(
-                            draft,
-                            flags,
-                            selectedFlagId,
-                            (id) => setSelectedFlagId(id)
-                          )}
-                        </div>
-
-                        {/* Post-Scan Confidence + Continue */}
-                        <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div>
-                              <p className="text-xs font-semibold text-slate-900">
-                                Final confidence AFTER reviewing/editing (1–5)
-                              </p>
-                              <p className="text-[11px] text-slate-600">
-                                Pick your final confidence to move on
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              {[1, 2, 3, 4, 5].map((n) => (
-                                <button
-                                  key={n}
-                                  type="button"
-                                  onClick={() => setPostConfidence(n)}
-                                  className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
-                                    postConfidence === n
-                                      ? "bg-emerald-700 text-white"
-                                      : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                                  }`}
-                                >
-                                  {n}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={handleCompleteActiveTask}
-                            disabled={!canFinishTask}
-                            className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
-                          >
-                            {activeTaskIndex === 0
-                              ? "Continue to Task 2"
-                              : "Continue to Final Check"}
-                            <ArrowRight className="h-4 w-4" />
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-
-                  {/* Quiet Help Ladder Column */}
-                  <aside className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                      <div>
                         <h2 className="text-sm font-semibold text-slate-900">
-                          Step 3: Quiet Help Ladder
+                          Normal Chat AI (Optional Helper)
                         </h2>
                         <p className="text-xs text-slate-500">
-                          AI can be wrong — Keep or Dismiss any flag freely.
+                          Ask the chatbot anything you normally would, then
+                          write your final paragraph in the answer box.
                         </p>
                       </div>
-                      <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                        {hasScanned ? `Level ${activeRung} of 3` : "Locked"}
-                      </span>
-                    </div>
 
-                    {!hasScanned ? (
-                      <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600">
-                        Write your paragraph and click{" "}
-                        <strong>Check My Thinking</strong> to unlock Level 1
-                        silent flags, Level 2 thinking clues, and Level 3
-                        verified fact cards.
+                      <div className="max-h-72 min-h-[170px] space-y-2.5 overflow-y-auto rounded-lg bg-slate-50 p-3.5">
+                        {chatMessages.length === 0 ? (
+                          <p className="py-6 text-center text-xs text-slate-400">
+                            Type a message below to chat with the AI assistant.
+                          </p>
+                        ) : (
+                          chatMessages.map((m, idx) => (
+                            <div
+                              key={idx}
+                              className={`flex ${
+                                m.role === "user"
+                                  ? "justify-end"
+                                  : "justify-start"
+                              }`}
+                            >
+                              <div
+                                className={`max-w-[88%] rounded-xl px-3 py-2 text-xs leading-relaxed ${
+                                  m.role === "user"
+                                    ? "bg-slate-900 text-white"
+                                    : "border border-slate-200 bg-white text-slate-800"
+                                }`}
+                              >
+                                {m.content}
+                              </div>
+                            </div>
+                          ))
+                        )}
+                        {chatLoading && (
+                          <p className="text-xs text-slate-500">
+                            Chat AI is typing...
+                          </p>
+                        )}
                       </div>
-                    ) : (
-                      <div className="space-y-4">
-                        {/* Level 1 Flags */}
-                        <div className="space-y-2">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                            <Eye className="h-3.5 w-3.5" />
-                            Level 1 — Silent Flags
-                          </span>
 
-                          {flags.length === 0 ? (
-                            <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
-                              No significant gaps detected on this draft. You
-                              can still test Level 2 clues below or continue.
-                            </p>
-                          ) : (
-                            <div className="space-y-2">
-                              {flags.map((flag) => {
-                                const meta = FLAG_META[flag.type];
-                                const isSelected = selectedFlagId === flag.id;
-                                return (
-                                  <div
-                                    key={flag.id}
-                                    onClick={() => setSelectedFlagId(flag.id)}
-                                    className={`cursor-pointer rounded-lg border p-3 transition ${
-                                      flag.status === "dismissed"
-                                        ? "border-slate-200 bg-slate-50 opacity-75"
-                                        : meta.border
-                                    } ${isSelected ? "ring-1 ring-slate-900" : ""}`}
+                      {chatError && (
+                        <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                          <AlertCircle className="h-4 w-4 shrink-0" />
+                          {chatError}
+                        </div>
+                      )}
+
+                      <form onSubmit={handleSendChat} className="flex gap-2">
+                        <input
+                          type="text"
+                          value={chatInput}
+                          onChange={(e) => setChatInput(e.target.value)}
+                          placeholder="Ask Chat AI for ideas or a paragraph..."
+                          className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-xs focus:border-slate-900 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={chatLoading || !chatInput.trim()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-40"
+                        >
+                          <Send className="h-3.5 w-3.5" />
+                          Send
+                        </button>
+                      </form>
+
+                      <button
+                        type="button"
+                        onClick={() => setMobilePane("secondary")}
+                        className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 text-xs font-semibold text-slate-700 lg:hidden"
+                      >
+                        Go to Final Answer →
+                      </button>
+                    </section>
+
+                    <section
+                      className={`space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-6 ${
+                        mobilePane === "primary" ? "hidden lg:block" : "block"
+                      }`}
+                    >
+                      <div>
+                        <h2 className="text-sm font-semibold text-slate-900">
+                          Your Final Paragraph
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          Write 2–4 short sentences (at least {MIN_TASK_WORDS}{" "}
+                          words) giving your clear stance, one point from the
+                          other side, and where you draw the line.
+                        </p>
+                      </div>
+
+                      <textarea
+                        rows={6}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        placeholder={`Write your final answer here... (at least ${MIN_TASK_WORDS} words)`}
+                        className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-800">
+                            How confident are you in your final answer? (1–5)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            {currentWords} / {MIN_TASK_WORDS}+ words written
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setPostConfidence(n)}
+                              className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
+                                postConfidence === n
+                                  ? "bg-slate-900 text-white"
+                                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleCompleteActiveTask}
+                        disabled={!canFinishTask}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        {activeTaskIndex === 0
+                          ? "Continue to Task 2"
+                          : "Continue to Final Check"}
+                        <ArrowRight className="h-4 w-4" />
+                      </button>
+                    </section>
+                  </div>
+                </div>
+              ) : (
+                /* MUTEMIND MODE */
+                <div className="space-y-3">
+                  {/* Mobile Pane Switcher */}
+                  <div className="sticky top-[57px] z-10 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur lg:hidden">
+                    <button
+                      type="button"
+                      onClick={() => setMobilePane("primary")}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                        mobilePane === "primary"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      1. Your Draft ({currentWords}w)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMobilePane("secondary")}
+                      className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                        mobilePane === "secondary"
+                          ? "bg-slate-900 text-white"
+                          : "text-slate-600 hover:bg-slate-100"
+                      }`}
+                    >
+                      2. Flags &amp; Help{" "}
+                      {hasScanned ? `(${flags.length})` : "(Locked)"}
+                    </button>
+                  </div>
+
+                  <div className="grid gap-5 lg:grid-cols-12">
+                    {/* Writing & Highlighting Column */}
+                    <section
+                      className={`space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7 ${
+                        mobilePane === "secondary" ? "hidden lg:block" : "block"
+                      }`}
+                    >
+                      <div>
+                        <h2 className="text-sm font-semibold text-slate-900">
+                          Step 1: Write Your Own Draft First
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          MuteMind never writes for you. Write 2–4 short
+                          sentences ({MIN_TASK_WORDS}+ words), pick confidence,
+                          then click <strong>Check My Thinking</strong>.
+                        </p>
+                      </div>
+
+                      <textarea
+                        rows={5}
+                        value={draft}
+                        onChange={(e) => setDraft(e.target.value)}
+                        placeholder={`Write your own view here... (at least ${MIN_TASK_WORDS} words)`}
+                        className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
+                      />
+
+                      {/* Pre-Scan Confidence */}
+                      <div
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 ${
+                          currentWords >= MIN_TASK_WORDS &&
+                          preConfidence === null
+                            ? "border-amber-300 bg-amber-50/70"
+                            : "border-slate-200 bg-slate-50"
+                        }`}
+                      >
+                        <div>
+                          <p className="text-xs font-semibold text-slate-800">
+                            Confidence BEFORE checking flags (1–5)
+                          </p>
+                          <p className="text-[11px] text-slate-500">
+                            1 = Guessing · 5 = Very sure ({currentWords} /{" "}
+                            {MIN_TASK_WORDS}+ words)
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {[1, 2, 3, 4, 5].map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onClick={() => setPreConfidence(n)}
+                              className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
+                                preConfidence === n
+                                  ? "bg-slate-900 text-white"
+                                  : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                              }`}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {scanError && (
+                        <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                          <AlertCircle className="h-4 w-4 shrink-0" />
+                          {scanError}
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5">
+                        <button
+                          type="button"
+                          onClick={handleScan}
+                          disabled={!canScan}
+                          className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Eye className="h-4 w-4" />
+                          {scanning
+                            ? "Scanning your draft..."
+                            : hasScanned
+                              ? "Re-Check My Thinking"
+                              : "Step 2: Check My Thinking"}
+                        </button>
+                        <p className="text-xs text-slate-500">
+                          {wordsRemaining > 0
+                            ? `Write ${wordsRemaining} more words to unlock scan.`
+                            : preConfidence === null
+                              ? "Pick your confidence (1–5) above to unlock scan."
+                              : !hasScanned
+                                ? "Ready! Click Check My Thinking to inspect your draft."
+                                : "Review flags, edit if you'd like, then pick final confidence below."}
+                        </p>
+                      </div>
+
+                      {hasScanned && (
+                        <div className="space-y-3 border-t border-slate-200 pt-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                              Your Draft With Silent Flags
+                            </h3>
+                            <div className="flex flex-wrap gap-1 text-[10px]">
+                              {(Object.keys(FLAG_META) as FlagType[]).map(
+                                (ft) => (
+                                  <span
+                                    key={ft}
+                                    className={`rounded border px-1.5 py-0.5 ${FLAG_META[ft].badge}`}
                                   >
-                                    <div className="flex items-center justify-between gap-2">
-                                      <span
-                                        className={`rounded border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
-                                      >
-                                        {meta.symbol} {meta.label}
-                                      </span>
-                                      <div className="flex items-center gap-1">
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            updateFlagStatus(
-                                              flag.id,
-                                              "accepted"
-                                            );
-                                          }}
-                                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                                            flag.status === "accepted"
-                                              ? "bg-emerald-700 text-white"
-                                              : "bg-white text-slate-700 hover:bg-slate-100"
-                                          }`}
-                                        >
-                                          <Check className="h-3 w-3" />
-                                          Keep
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={(e) => {
-                                            e.stopPropagation();
-                                            updateFlagStatus(
-                                              flag.id,
-                                              "dismissed"
-                                            );
-                                          }}
-                                          className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                                            flag.status === "dismissed"
-                                              ? "bg-slate-700 text-white"
-                                              : "bg-white text-slate-700 hover:bg-slate-100"
-                                          }`}
-                                        >
-                                          <X className="h-3 w-3" />
-                                          Dismiss
-                                        </button>
-                                      </div>
-                                    </div>
-                                    <p className="mt-2 text-xs italic text-slate-600">
-                                      &ldquo;{flag.quote}&rdquo;
-                                    </p>
-                                    <p className="mt-1 text-xs font-medium text-slate-900">
-                                      {flag.note}
-                                    </p>
+                                    {FLAG_META[ft].symbol} {FLAG_META[ft].label}
+                                  </span>
+                                )
+                              )}
+                            </div>
+                          </div>
 
-                                    {flag.status === "dismissed" && (
-                                      <div
-                                        className="mt-2 border-t border-slate-200 pt-2"
-                                        onClick={(e) => e.stopPropagation()}
-                                      >
-                                        <p className="mb-1 text-[10px] font-medium text-slate-500">
-                                          Why dismiss? (optional)
-                                        </p>
-                                        <div className="flex flex-wrap gap-1">
-                                          {DISMISS_REASONS.map((r) => (
-                                            <button
-                                              key={r.key}
-                                              type="button"
-                                              onClick={() =>
-                                                updateDismissReason(
-                                                  flag.id,
-                                                  r.key
-                                                )
-                                              }
-                                              className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
-                                                flag.dismissReason === r.key
-                                                  ? "border-slate-900 bg-slate-900 text-white"
-                                                  : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
-                                              }`}
-                                            >
-                                              {r.label}
-                                            </button>
-                                          ))}
-                                        </div>
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                          <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-sm">
+                            {renderHighlightedDraft(
+                              draft,
+                              flags,
+                              selectedFlagId,
+                              (id) => {
+                                setSelectedFlagId(id);
+                                setActiveRung(1);
+                                setMobilePane("secondary");
+                              }
+                            )}
+                          </div>
+
+                          {/* Post-Scan Confidence + Continue */}
+                          <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-xs font-semibold text-slate-900">
+                                  Final confidence AFTER reviewing/editing (1–5)
+                                </p>
+                                <p className="text-[11px] text-slate-600">
+                                  Pick your final confidence to continue
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => setPostConfidence(n)}
+                                    className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
+                                      postConfidence === n
+                                        ? "bg-emerald-700 text-white"
+                                        : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {n}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={handleCompleteActiveTask}
+                              disabled={!canFinishTask}
+                              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                              {activeTaskIndex === 0
+                                ? "Continue to Task 2"
+                                : "Continue to Final Check"}
+                              <ArrowRight className="h-4 w-4" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </section>
+
+                    {/* Tabbed Quiet Help Ladder Column */}
+                    <aside
+                      className={`space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-5 ${
+                        mobilePane === "primary" ? "hidden lg:block" : "block"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <div>
+                          <h2 className="text-sm font-semibold text-slate-900">
+                            Step 3: Quiet Help Ladder
+                          </h2>
+                          <p className="text-xs text-slate-500">
+                            AI can be wrong — Keep or Dismiss any flag freely.
+                          </p>
+                        </div>
+                        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
+                          {hasScanned ? `Level ${activeRung} of 3` : "Locked"}
+                        </span>
+                      </div>
+
+                      {/* Mobile Inline Quick-Edit Box (edit while reading flags) */}
+                      {hasScanned && (
+                        <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 lg:hidden">
+                          <div className="flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setQuickEditOpen((prev) => !prev)}
+                              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                              {quickEditOpen
+                                ? "Hide Draft Editor"
+                                : "Edit Draft While Reading Flags"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleScan}
+                              disabled={!canScan}
+                              className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                            >
+                              {scanning ? "..." : "Re-Check"}
+                            </button>
+                          </div>
+                          {quickEditOpen && (
+                            <div className="mt-2 space-y-2">
+                              <textarea
+                                rows={4}
+                                value={draft}
+                                onChange={(e) => setDraft(e.target.value)}
+                                className="w-full rounded-md border border-slate-300 bg-white p-2 text-xs leading-relaxed focus:border-slate-900 focus:outline-none"
+                              />
+                              <p className="text-[10px] text-slate-500">
+                                {currentWords} words · Tap Re-Check or scroll
+                                below to finish this task.
+                              </p>
                             </div>
                           )}
                         </div>
+                      )}
 
-                        {/* Level 2 Compass */}
-                        <div className="space-y-2 border-t border-slate-200 pt-3.5">
-                          <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                            <Compass className="h-3.5 w-3.5" />
-                            Level 2 — 4 Thinking Clues (Optional)
-                          </span>
-                          <div className="grid grid-cols-2 gap-2">
-                            {COMPASS_ITEMS.map((item) => (
-                              <button
-                                key={item.key}
-                                type="button"
-                                onClick={() => openCompass(item.key)}
-                                className={`rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
-                                  activeCompass === item.key
-                                    ? "border-slate-900 bg-slate-900 text-white"
-                                    : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                                }`}
-                              >
-                                {item.label}
-                              </button>
-                            ))}
+                      {!hasScanned ? (
+                        <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 text-xs text-slate-600">
+                          Write your paragraph and click{" "}
+                          <strong>Check My Thinking</strong> to unlock Level 1
+                          silent flags, Level 2 thinking clues, and Level 3
+                          verified fact cards.
+                        </div>
+                      ) : (
+                        <div className="space-y-3.5">
+                          {/* Segmented L1 / L2 / L3 Tabs */}
+                          <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium">
+                            <button
+                              type="button"
+                              onClick={() => handleSelectLadderTab(1)}
+                              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                                activeRung === 1
+                                  ? "bg-white text-slate-900 shadow-xs"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              L1 ({flags.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectLadderTab(2)}
+                              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                                activeRung === 2
+                                  ? "bg-white text-slate-900 shadow-xs"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              <Compass className="h-3.5 w-3.5" />
+                              L2 Clues
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSelectLadderTab(3)}
+                              className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                                activeRung === 3
+                                  ? "bg-white text-slate-900 shadow-xs"
+                                  : "text-slate-600 hover:text-slate-900"
+                              }`}
+                            >
+                              <BookOpen className="h-3.5 w-3.5" />
+                              L3 Facts
+                            </button>
                           </div>
-                          {activeCompass && (
-                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                              <p className="text-xs font-medium text-slate-800">
-                                {
-                                  COMPASS_ITEMS.find(
-                                    (c) => c.key === activeCompass
-                                  )?.cue
-                                }
-                              </p>
-                              {!showL3Card && (
-                                <button
-                                  type="button"
-                                  onClick={openLevel3}
-                                  className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                                >
-                                  <BookOpen className="h-3 w-3" />
-                                  Open Level 3 Fact Card
-                                </button>
+
+                          {/* Level 1 Flags */}
+                          {activeRung === 1 && (
+                            <div className="space-y-2">
+                              {flags.length === 0 ? (
+                                <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
+                                  No significant gaps detected on this draft.
+                                  You can still check Level 2 clues or finish
+                                  this task.
+                                </p>
+                              ) : (
+                                <div className="space-y-2">
+                                  {flags.map((flag) => {
+                                    const meta = FLAG_META[flag.type];
+                                    const isSelected =
+                                      selectedFlagId === flag.id;
+                                    return (
+                                      <div
+                                        key={flag.id}
+                                        onClick={() =>
+                                          setSelectedFlagId(flag.id)
+                                        }
+                                        className={`cursor-pointer rounded-lg border p-3 transition ${
+                                          flag.status === "dismissed"
+                                            ? "border-slate-200 bg-slate-50 opacity-75"
+                                            : meta.border
+                                        } ${isSelected ? "ring-1 ring-slate-900" : ""}`}
+                                      >
+                                        <div className="flex items-center justify-between gap-2">
+                                          <span
+                                            className={`rounded border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
+                                          >
+                                            {meta.symbol} {meta.label}
+                                          </span>
+                                          <div className="flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                updateFlagStatus(
+                                                  flag.id,
+                                                  "accepted"
+                                                );
+                                              }}
+                                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                                flag.status === "accepted"
+                                                  ? "bg-emerald-700 text-white"
+                                                  : "bg-white text-slate-700 hover:bg-slate-100"
+                                              }`}
+                                            >
+                                              <Check className="h-3 w-3" />
+                                              Keep
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={(e) => {
+                                                e.stopPropagation();
+                                                updateFlagStatus(
+                                                  flag.id,
+                                                  "dismissed"
+                                                );
+                                              }}
+                                              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                                flag.status === "dismissed"
+                                                  ? "bg-slate-700 text-white"
+                                                  : "bg-white text-slate-700 hover:bg-slate-100"
+                                              }`}
+                                            >
+                                              <X className="h-3 w-3" />
+                                              Dismiss
+                                            </button>
+                                          </div>
+                                        </div>
+                                        <p className="mt-2 text-xs italic text-slate-600">
+                                          &ldquo;{flag.quote}&rdquo;
+                                        </p>
+                                        <p className="mt-1 text-xs font-medium text-slate-900">
+                                          {flag.note}
+                                        </p>
+
+                                        {flag.status === "dismissed" && (
+                                          <div
+                                            className="mt-2 border-t border-slate-200 pt-2"
+                                            onClick={(e) => e.stopPropagation()}
+                                          >
+                                            <p className="mb-1 text-[10px] font-medium text-slate-500">
+                                              Why dismiss? (optional)
+                                            </p>
+                                            <div className="flex flex-wrap gap-1">
+                                              {DISMISS_REASONS.map((r) => (
+                                                <button
+                                                  key={r.key}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    updateDismissReason(
+                                                      flag.id,
+                                                      r.key
+                                                    )
+                                                  }
+                                                  className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                                                    flag.dismissReason === r.key
+                                                      ? "border-slate-900 bg-slate-900 text-white"
+                                                      : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                                                  }`}
+                                                >
+                                                  {r.label}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
                               )}
                             </div>
                           )}
-                        </div>
 
-                        {/* Level 3 Fact Card */}
-                        {showL3Card && matchedCard && (
-                          <div className="space-y-2 border-t border-slate-200 pt-3.5">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                              <BookOpen className="h-3.5 w-3.5" />
-                              Level 3 — Verified Fact Card
-                            </span>
-                            <div className="rounded-lg border border-slate-200 bg-white p-3">
-                              <h4 className="text-xs font-semibold text-slate-900">
-                                {matchedCard.title}
-                              </h4>
-                              <p className="mt-1 text-xs leading-relaxed text-slate-700">
-                                {matchedCard.snippet}
-                              </p>
-                              <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                                <span>
-                                  {matchedCard.source} ({matchedCard.year})
-                                </span>
-                                <a
-                                  href={matchedCard.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center gap-1 font-medium text-slate-800 underline"
-                                >
-                                  Source
-                                  <ExternalLink className="h-3 w-3" />
-                                </a>
+                          {/* Level 2 Compass */}
+                          {activeRung === 2 && (
+                            <div className="space-y-2.5">
+                              <div className="grid grid-cols-2 gap-2">
+                                {COMPASS_ITEMS.map((item) => (
+                                  <button
+                                    key={item.key}
+                                    type="button"
+                                    onClick={() => openCompass(item.key)}
+                                    className={`rounded-lg border px-2.5 py-2 text-left text-xs font-medium transition ${
+                                      activeCompass === item.key
+                                        ? "border-slate-900 bg-slate-900 text-white"
+                                        : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                    }`}
+                                  >
+                                    {item.label}
+                                  </button>
+                                ))}
+                              </div>
+                              {activeCompass && (
+                                <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                  <p className="text-xs font-medium text-slate-800">
+                                    {
+                                      COMPASS_ITEMS.find(
+                                        (c) => c.key === activeCompass
+                                      )?.cue
+                                    }
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={openLevel3}
+                                    className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                                  >
+                                    <BookOpen className="h-3 w-3" />
+                                    Open Level 3 Fact Card
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Level 3 Fact Card */}
+                          {activeRung === 3 && matchedCard && (
+                            <div className="space-y-2.5">
+                              <div className="flex flex-wrap gap-1">
+                                {COMPASS_ITEMS.map((item) => (
+                                  <button
+                                    key={item.key}
+                                    type="button"
+                                    onClick={() => {
+                                      setActiveCompass(item.key);
+                                      setShowL3Card(true);
+                                      setL3Opened(true);
+                                      setHighestRungUsed(3);
+                                    }}
+                                    className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                                      (activeCompass ??
+                                        activeTopic.cards[0]?.compass) ===
+                                      item.key
+                                        ? "bg-slate-900 text-white"
+                                        : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                    }`}
+                                  >
+                                    {item.label}
+                                  </button>
+                                ))}
+                              </div>
+                              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                                <h4 className="text-xs font-semibold text-slate-900">
+                                  {matchedCard.title}
+                                </h4>
+                                <p className="mt-1 text-xs leading-relaxed text-slate-700">
+                                  {matchedCard.snippet}
+                                </p>
+                                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
+                                  <span>
+                                    {matchedCard.source} ({matchedCard.year})
+                                  </span>
+                                  <a
+                                    href={matchedCard.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 font-medium text-slate-800 underline"
+                                  >
+                                    Source
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                </div>
                               </div>
                             </div>
+                          )}
+
+                          {/* Mobile Ready-to-Continue Card right inside Help Pane */}
+                          <div className="space-y-2.5 rounded-lg border border-emerald-200 bg-emerald-50/50 p-3 lg:hidden">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="text-xs font-semibold text-slate-900">
+                                Final confidence (1–5)
+                              </p>
+                              <div className="flex items-center gap-1">
+                                {[1, 2, 3, 4, 5].map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => setPostConfidence(n)}
+                                    className={`h-7 w-7 rounded-full text-xs font-semibold transition ${
+                                      postConfidence === n
+                                        ? "bg-emerald-700 text-white"
+                                        : "border border-slate-300 bg-white text-slate-700"
+                                    }`}
+                                  >
+                                    {n}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={handleCompleteActiveTask}
+                              disabled={!canFinishTask}
+                              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-slate-900 px-4 py-2 text-xs font-semibold text-white disabled:opacity-40"
+                            >
+                              {activeTaskIndex === 0
+                                ? "Continue to Task 2"
+                                : "Continue to Final Check"}
+                              <ArrowRight className="h-3.5 w-3.5" />
+                            </button>
                           </div>
-                        )}
-                      </div>
-                    )}
-                  </aside>
+                        </div>
+                      )}
+                    </aside>
+                  </div>
                 </div>
               )}
             </div>

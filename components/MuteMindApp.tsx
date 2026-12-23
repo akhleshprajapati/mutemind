@@ -7,14 +7,18 @@ import {
   Check,
   Compass,
   Copy,
+  Edit3,
   ExternalLink,
   Eye,
   HelpCircle,
   Layers,
+  Lock,
   MessageSquare,
   RotateCcw,
   Send,
   ShieldCheck,
+  Sparkles,
+  Unlock,
   X,
 } from "lucide-react";
 import {
@@ -23,9 +27,11 @@ import {
   FlagType,
   Level1Flag,
 } from "@/lib/schema";
-import { TOPICS } from "@/lib/topics";
+import { STRESS_TEST_PROMPTS, TOPICS } from "@/lib/topics";
 
 type WorkspaceMode = "mutemind" | "chat";
+type MobilePane = "draft" | "help";
+type LadderTab = 1 | 2 | 3;
 
 interface ChatMsg {
   role: "user" | "assistant";
@@ -43,16 +49,22 @@ interface SavedWorkspaceState {
   postConfidence: number | null;
   flags: Level1Flag[];
   hasScanned: boolean;
-  activeRung: 1 | 2 | 3;
-  highestRungUsed: 1 | 2 | 3;
+  scanRounds: number;
+  priorKeptCount: number;
+  priorDismissedCount: number;
+  activeRung: LadderTab;
+  highestRungUsed: LadderTab;
   activeCompass: CompassType | null;
   showL3Card: boolean;
+  l2ManuallyUnlocked: boolean;
+  l3ManuallyUnlocked: boolean;
+  stressTestOpened: boolean;
   finished: boolean;
   completedSessions: number;
   chatMessages: ChatMsg[];
 }
 
-const STORAGE_KEY = "mutemind_workspace_v2";
+const STORAGE_KEY = "mutemind_workspace_v3";
 const MIN_WORDS = 20;
 
 const FLAG_META: Record<
@@ -70,7 +82,8 @@ const FLAG_META: Record<
     symbol: "✓",
     label: "Backed up",
     bg: "bg-emerald-100 hover:bg-emerald-200 text-emerald-950",
-    underline: "underline decoration-emerald-600 decoration-2 decoration-solid underline-offset-2",
+    underline:
+      "underline decoration-emerald-600 decoration-2 decoration-solid underline-offset-2",
     border: "border-emerald-300 bg-emerald-50/70",
     badge: "bg-emerald-100 text-emerald-800 border-emerald-200",
   },
@@ -78,7 +91,8 @@ const FLAG_META: Record<
     symbol: "?",
     label: "Needs proof?",
     bg: "bg-amber-100 hover:bg-amber-200 text-amber-950",
-    underline: "underline decoration-amber-600 decoration-2 decoration-dashed underline-offset-2",
+    underline:
+      "underline decoration-amber-600 decoration-2 decoration-dashed underline-offset-2",
     border: "border-amber-300 bg-amber-50/70",
     badge: "bg-amber-100 text-amber-800 border-amber-200",
   },
@@ -86,7 +100,8 @@ const FLAG_META: Record<
     symbol: "≠",
     label: "Possible clash",
     bg: "bg-rose-100 hover:bg-rose-200 text-rose-950",
-    underline: "underline decoration-rose-600 decoration-2 decoration-wavy underline-offset-2",
+    underline:
+      "underline decoration-rose-600 decoration-2 decoration-wavy underline-offset-2",
     border: "border-rose-300 bg-rose-50/70",
     badge: "bg-rose-100 text-rose-800 border-rose-200",
   },
@@ -94,7 +109,8 @@ const FLAG_META: Record<
     symbol: "↻",
     label: "Repeated point",
     bg: "bg-violet-100 hover:bg-violet-200 text-violet-950",
-    underline: "underline decoration-violet-600 decoration-2 decoration-dotted underline-offset-2",
+    underline:
+      "underline decoration-violet-600 decoration-2 decoration-dotted underline-offset-2",
     border: "border-violet-300 bg-violet-50/70",
     badge: "bg-violet-100 text-violet-800 border-violet-200",
   },
@@ -213,7 +229,10 @@ export default function MuteMindApp() {
   const [mode, setMode] = useState<WorkspaceMode>("mutemind");
   const [topicId, setTopicId] = useState<string>(TOPICS[0].id);
   const [customTopic, setCustomTopic] = useState<string>("");
-  const [showGuide, setShowGuide] = useState<boolean>(true);
+  const [pendingTopicSwitch, setPendingTopicSwitch] = useState<string | null>(
+    null
+  );
+  const [showGuide, setShowGuide] = useState<boolean>(false);
 
   // MuteMind state
   const [draft, setDraft] = useState<string>("");
@@ -225,13 +244,23 @@ export default function MuteMindApp() {
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string>("");
   const [hasScanned, setHasScanned] = useState<boolean>(false);
-  const [activeRung, setActiveRung] = useState<1 | 2 | 3>(1);
-  const [highestRungUsed, setHighestRungUsed] = useState<1 | 2 | 3>(1);
+  const [scanRounds, setScanRounds] = useState<number>(0);
+  const [priorKeptCount, setPriorKeptCount] = useState<number>(0);
+  const [priorDismissedCount, setPriorDismissedCount] = useState<number>(0);
+  const [activeRung, setActiveRung] = useState<LadderTab>(1);
+  const [highestRungUsed, setHighestRungUsed] = useState<LadderTab>(1);
   const [activeCompass, setActiveCompass] = useState<CompassType | null>(null);
   const [showL3Card, setShowL3Card] = useState<boolean>(false);
+  const [l2ManuallyUnlocked, setL2ManuallyUnlocked] = useState<boolean>(false);
+  const [l3ManuallyUnlocked, setL3ManuallyUnlocked] = useState<boolean>(false);
+  const [stressTestOpened, setStressTestOpened] = useState<boolean>(false);
   const [finished, setFinished] = useState<boolean>(false);
   const [completedSessions, setCompletedSessions] = useState<number>(0);
   const [copied, setCopied] = useState<boolean>(false);
+
+  // Mobile UX state
+  const [mobilePane, setMobilePane] = useState<MobilePane>("draft");
+  const [quickEditOpen, setQuickEditOpen] = useState<boolean>(false);
 
   // Chat AI baseline state
   const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
@@ -239,9 +268,10 @@ export default function MuteMindApp() {
   const [chatLoading, setChatLoading] = useState<boolean>(false);
   const [chatError, setChatError] = useState<string>("");
 
-  const resultsRef = useRef<HTMLDivElement | null>(null);
+  const quickEditRef = useRef<HTMLTextAreaElement | null>(null);
+  const mainDraftRef = useRef<HTMLTextAreaElement | null>(null);
 
-  // Restore saved state on mount so page refreshes never wipe typed text
+  // Restore saved state on mount
   useEffect(() => {
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
@@ -276,6 +306,13 @@ export default function MuteMindApp() {
         if (typeof saved.hasScanned === "boolean") {
           setHasScanned(saved.hasScanned);
         }
+        if (typeof saved.scanRounds === "number") setScanRounds(saved.scanRounds);
+        if (typeof saved.priorKeptCount === "number") {
+          setPriorKeptCount(saved.priorKeptCount);
+        }
+        if (typeof saved.priorDismissedCount === "number") {
+          setPriorDismissedCount(saved.priorDismissedCount);
+        }
         if (saved.activeRung === 1 || saved.activeRung === 2 || saved.activeRung === 3) {
           setActiveRung(saved.activeRung);
         }
@@ -290,6 +327,15 @@ export default function MuteMindApp() {
         if (typeof saved.showL3Card === "boolean") {
           setShowL3Card(saved.showL3Card);
         }
+        if (typeof saved.l2ManuallyUnlocked === "boolean") {
+          setL2ManuallyUnlocked(saved.l2ManuallyUnlocked);
+        }
+        if (typeof saved.l3ManuallyUnlocked === "boolean") {
+          setL3ManuallyUnlocked(saved.l3ManuallyUnlocked);
+        }
+        if (typeof saved.stressTestOpened === "boolean") {
+          setStressTestOpened(saved.stressTestOpened);
+        }
         if (typeof saved.finished === "boolean") setFinished(saved.finished);
         if (typeof saved.completedSessions === "number") {
           setCompletedSessions(saved.completedSessions);
@@ -299,13 +345,13 @@ export default function MuteMindApp() {
         }
       }
     } catch {
-      // Ignore corrupted localStorage
+      // Ignore corrupted storage
     } finally {
       setHydrated(true);
     }
   }, []);
 
-  // Auto-save whenever user types or updates state
+  // Auto-save whenever state changes
   useEffect(() => {
     if (!hydrated) return;
     try {
@@ -320,10 +366,16 @@ export default function MuteMindApp() {
         postConfidence,
         flags,
         hasScanned,
+        scanRounds,
+        priorKeptCount,
+        priorDismissedCount,
         activeRung,
         highestRungUsed,
         activeCompass,
         showL3Card,
+        l2ManuallyUnlocked,
+        l3ManuallyUnlocked,
+        stressTestOpened,
         finished,
         completedSessions,
         chatMessages,
@@ -344,16 +396,28 @@ export default function MuteMindApp() {
     postConfidence,
     flags,
     hasScanned,
+    scanRounds,
+    priorKeptCount,
+    priorDismissedCount,
     activeRung,
     highestRungUsed,
     activeCompass,
     showL3Card,
+    l2ManuallyUnlocked,
+    l3ManuallyUnlocked,
+    stressTestOpened,
     finished,
     completedSessions,
     chatMessages,
   ]);
 
   const currentTopic = TOPICS.find((t) => t.id === topicId) ?? null;
+  const activeTopicLabel =
+    topicId === "custom"
+      ? customTopic.trim()
+        ? `Custom: ${customTopic.trim().slice(0, 60)}`
+        : "Custom Topic"
+      : currentTopic?.label ?? "Selected Dilemma";
   const activePrompt =
     topicId === "custom"
       ? customTopic.trim() || "Write your own argument on any topic."
@@ -362,11 +426,46 @@ export default function MuteMindApp() {
   const wordCount = draft.trim().split(/\s+/).filter(Boolean).length;
   const wordsRemaining = Math.max(0, MIN_WORDS - wordCount);
   const canScan = wordCount >= MIN_WORDS && confidence !== null && !scanning;
-  const step1Done = wordCount >= MIN_WORDS && confidence !== null;
-  const activeStep: 1 | 2 | 3 = !step1Done ? 1 : !hasScanned ? 2 : 3;
+  const isTopicLocked =
+    mode === "mutemind" &&
+    !finished &&
+    (draft.trim().length > 0 || hasScanned);
+
+  // Cumulative flag metrics (never wiped on re-scan!)
+  const currentKept = flags.filter((f) => f.status === "accepted").length;
+  const currentDismissed = flags.filter((f) => f.status === "dismissed").length;
+  const totalKept = priorKeptCount + currentKept;
+  const totalDismissed = priorDismissedCount + currentDismissed;
+  const didRevise =
+    Boolean(initialDraft.trim()) && draft.trim() !== initialDraft.trim();
+
+  // Visual Fading logic: dim/fold higher scaffolds as argument improves or across sessions
+  const improvementFlagsCount = flags.filter((f) => f.type !== "backed").length;
+  const hasBackedEvidence = flags.some((f) => f.type === "backed");
+  const isL3Faded =
+    hasScanned &&
+    !l3ManuallyUnlocked &&
+    (completedSessions > 0 ||
+      (scanRounds >= 2 && improvementFlagsCount <= 1) ||
+      (hasBackedEvidence && improvementFlagsCount <= 1) ||
+      improvementFlagsCount === 0);
+  const isL2Faded =
+    hasScanned &&
+    !l2ManuallyUnlocked &&
+    improvementFlagsCount === 0 &&
+    (scanRounds >= 2 || didRevise || completedSessions > 0);
+
+  const scaffoldStageLabel = !hasScanned
+    ? "Attempt First"
+    : isL2Faded
+      ? "Solo Ready"
+      : isL3Faded
+        ? "L3 Faded (L1–L2)"
+        : "Full Ladder (L1–L3)";
 
   function resetWorkspace(nextTopicId?: string) {
     if (nextTopicId) setTopicId(nextTopicId);
+    setPendingTopicSwitch(null);
     setDraft("");
     setInitialDraft("");
     setConfidence(null);
@@ -375,15 +474,32 @@ export default function MuteMindApp() {
     setSelectedFlagId(null);
     setScanError("");
     setHasScanned(false);
+    setScanRounds(0);
+    setPriorKeptCount(0);
+    setPriorDismissedCount(0);
     setActiveRung(1);
     setHighestRungUsed(1);
     setActiveCompass(null);
     setShowL3Card(false);
+    setL2ManuallyUnlocked(false);
+    setL3ManuallyUnlocked(false);
+    setStressTestOpened(false);
     setFinished(false);
     setCopied(false);
+    setMobilePane("draft");
+    setQuickEditOpen(false);
     setChatMessages([]);
     setChatInput("");
     setChatError("");
+  }
+
+  function requestTopicSwitch(nextId: string) {
+    if (nextId === topicId) return;
+    if (isTopicLocked) {
+      setPendingTopicSwitch(nextId);
+      return;
+    }
+    resetWorkspace(nextId);
   }
 
   async function handleScan() {
@@ -409,6 +525,11 @@ export default function MuteMindApp() {
       if (!initialDraft) {
         setInitialDraft(draft);
       }
+      // Preserve prior round's Keep/Dismiss decisions before loading fresh flags
+      if (hasScanned && flags.length > 0) {
+        setPriorKeptCount((prev) => prev + currentKept);
+        setPriorDismissedCount((prev) => prev + currentDismissed);
+      }
       const nextFlags: Level1Flag[] = (data.flags ?? []).map((f) => ({
         ...f,
         status: "pending",
@@ -416,14 +537,10 @@ export default function MuteMindApp() {
       setFlags(nextFlags);
       setSelectedFlagId(nextFlags[0]?.id ?? null);
       setHasScanned(true);
+      setScanRounds((prev) => prev + 1);
       setActiveRung(1);
-
-      setTimeout(() => {
-        resultsRef.current?.scrollIntoView({
-          behavior: "smooth",
-          block: "nearest",
-        });
-      }, 120);
+      setMobilePane("help");
+      setQuickEditOpen(false);
     } catch {
       setScanError(
         "Network hiccup while scanning. Your text is saved — please tap again."
@@ -458,22 +575,32 @@ export default function MuteMindApp() {
 
   function openCompass(key: CompassType) {
     setActiveCompass(key);
-    setActiveRung((prev) => (prev < 2 ? 2 : prev));
+    setActiveRung(2);
     setHighestRungUsed((prev) => (prev < 2 ? 2 : prev));
   }
 
   function openLevel3() {
+    setL3ManuallyUnlocked(true);
     setShowL3Card(true);
     setActiveRung(3);
     setHighestRungUsed(3);
   }
 
-  function handleFinish() {
-    if (postConfidence === null && confidence !== null) {
-      setPostConfidence(confidence);
+  function handleSelectLadderTab(tab: LadderTab) {
+    setActiveRung(tab);
+    if (tab === 2 && !isL2Faded) {
+      setHighestRungUsed((prev) => (prev < 2 ? 2 : prev));
     }
+    if (tab === 3 && !isL3Faded) {
+      setShowL3Card(true);
+      setHighestRungUsed(3);
+    }
+  }
+
+  function handleFinish() {
     setFinished(true);
     setCompletedSessions((prev) => prev + 1);
+    window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   async function handleCopyDraft() {
@@ -482,7 +609,7 @@ export default function MuteMindApp() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // Clipboard fallback ignored
+      // Ignore clipboard failures
     }
   }
 
@@ -523,41 +650,36 @@ export default function MuteMindApp() {
   const matchedCard =
     currentTopic && activeCompass
       ? currentTopic.cards.find((c) => c.compass === activeCompass) ?? null
+      : currentTopic?.cards[0] ?? null;
+
+  const stressTestPrompt =
+    STRESS_TEST_PROMPTS[topicId] ?? STRESS_TEST_PROMPTS.custom;
+
+  const pendingTopicLabel =
+    pendingTopicSwitch === "custom"
+      ? "Custom Topic"
+      : TOPICS.find((t) => t.id === pendingTopicSwitch)?.label ??
+        "another topic";
+
+  const confidenceDelta =
+    confidence !== null && postConfidence !== null
+      ? postConfidence - confidence
       : null;
-
-  const acceptedCount = flags.filter((f) => f.status === "accepted").length;
-  const dismissedCount = flags.filter((f) => f.status === "dismissed").length;
-  const didRevise =
-    Boolean(initialDraft.trim()) && draft.trim() !== initialDraft.trim();
-
-  let nextActionHint = "";
-  if (wordsRemaining > 0 && confidence === null) {
-    nextActionHint = `To unlock: write ${wordsRemaining} more words & pick confidence (1–5).`;
-  } else if (wordsRemaining > 0) {
-    nextActionHint = `To unlock: write ${wordsRemaining} more words.`;
-  } else if (confidence === null) {
-    nextActionHint = "Almost there: pick your confidence (1–5) above.";
-  } else if (!hasScanned) {
-    nextActionHint = "Ready! Click Check My Thinking to scan your paragraph.";
-  } else {
-    nextActionHint =
-      "Edit your paragraph anytime, re-scan, or pick final confidence and click Finish Session.";
-  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
       {/* Top Bar */}
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2.5 px-4 py-2.5">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-900 text-white">
-              <Layers className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
+              <Layers className="h-4 w-4" />
             </div>
             <div>
-              <h1 className="text-base font-semibold tracking-tight text-slate-900">
+              <h1 className="text-sm font-semibold tracking-tight text-slate-900">
                 MuteMind
               </h1>
-              <p className="text-xs text-slate-500">
+              <p className="text-[11px] text-slate-500">
                 AI that challenges your thinking without replacing it.
               </p>
             </div>
@@ -573,12 +695,11 @@ export default function MuteMindApp() {
               {showGuide ? "Hide Guide" : "How It Works"}
             </button>
 
-            {/* Contrast Mode Switch */}
-            <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-1 text-xs font-medium">
+            <div className="flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 text-xs font-medium">
               <button
                 type="button"
                 onClick={() => setMode("chat")}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 transition ${
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
                   mode === "chat"
                     ? "bg-white text-slate-900 shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
@@ -590,150 +711,131 @@ export default function MuteMindApp() {
               <button
                 type="button"
                 onClick={() => setMode("mutemind")}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 transition ${
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1.5 transition ${
                   mode === "mutemind"
                     ? "bg-slate-900 text-white shadow-sm"
                     : "text-slate-600 hover:text-slate-900"
                 }`}
               >
                 <Eye className="h-3.5 w-3.5" />
-                MuteMind Redesign
+                MuteMind
               </button>
             </div>
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl space-y-5 px-4 py-5">
-        {/* Clear 3-Step Onboarding Strip */}
+      <main className="mx-auto max-w-6xl space-y-4 px-4 py-4">
+        {/* Optional Compact Guide */}
         {showGuide && mode === "mutemind" && !finished && (
-          <section className="rounded-xl border border-sky-200 bg-sky-50/70 p-4">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs font-semibold text-sky-950">
-                How MuteMind works — follow these 3 simple steps (no chatbot, no
-                AI writing your essay):
+          <section className="rounded-xl border border-sky-200 bg-sky-50/70 p-3.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <p className="font-semibold text-sky-950">
+                3-Step Quiet Loop: 1) Write your own view → 2) Inspect silent
+                flags → 3) Revise as the AI ladder fades away.
               </p>
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="text-xs font-medium text-sky-700 underline hover:text-sky-900"
+                className="shrink-0 font-medium text-sky-700 underline"
               >
-                Got it
+                Hide
               </button>
-            </div>
-
-            <div className="grid gap-2.5 sm:grid-cols-3">
-              {[
-                {
-                  num: 1 as const,
-                  title: "Write Your Own View",
-                  desc: "Read the topic below, type 2–4 short sentences (20+ words, or click Load sample draft), and pick confidence 1–5.",
-                  done: step1Done,
-                },
-                {
-                  num: 2 as const,
-                  title: "Click Check My Thinking",
-                  desc: "AI stays silent and puts clickable flags on your own sentences explaining why a gap may exist.",
-                  done: hasScanned,
-                },
-                {
-                  num: 3 as const,
-                  title: "Review, Challenge & Finish",
-                  desc: "Keep or Dismiss flags (even challenge the AI), tap optional Clues or Fact Cards if stuck, edit, and finish.",
-                  done: finished,
-                },
-              ].map((s) => {
-                const isCurrent = activeStep === s.num && !s.done;
-                return (
-                  <div
-                    key={s.num}
-                    className={`rounded-lg border p-3 transition ${
-                      s.done
-                        ? "border-emerald-300 bg-emerald-50/80"
-                        : isCurrent
-                          ? "border-slate-900 bg-white shadow-xs"
-                          : "border-sky-200/80 bg-white/70"
-                    }`}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span
-                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${
-                          s.done
-                            ? "bg-emerald-600 text-white"
-                            : isCurrent
-                              ? "bg-slate-900 text-white"
-                              : "bg-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {s.done ? <Check className="h-3 w-3" /> : s.num}
-                      </span>
-                      <span className="text-xs font-semibold text-slate-900">
-                        {s.title}
-                      </span>
-                    </div>
-                    <p className="mt-1.5 text-[11px] leading-relaxed text-slate-600">
-                      {s.desc}
-                    </p>
-                  </div>
-                );
-              })}
             </div>
           </section>
         )}
 
-        {/* Topic Selector */}
+        {/* Topic Selector with Dilemma Lock */}
         <section className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
-                Choose Topic:
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Dilemma:
               </span>
-              {TOPICS.map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => resetWorkspace(t.id)}
-                  className={`rounded-full px-3 py-1 text-xs font-medium transition ${
-                    topicId === t.id
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
+              {TOPICS.map((t) => {
+                const isSelected = topicId === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => requestTopicSwitch(t.id)}
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
+                      isSelected
+                        ? "bg-slate-900 text-white"
+                        : isTopicLocked
+                          ? "bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                          : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    }`}
+                  >
+                    {isSelected && isTopicLocked && (
+                      <Lock className="h-3 w-3 opacity-80" />
+                    )}
+                    {t.label}
+                  </button>
+                );
+              })}
               <button
                 type="button"
-                onClick={() => resetWorkspace("custom")}
-                className={`rounded-full px-3 py-1 text-xs font-medium transition ${
+                onClick={() => requestTopicSwitch("custom")}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-medium transition ${
                   topicId === "custom"
                     ? "bg-slate-900 text-white"
-                    : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                    : isTopicLocked
+                      ? "bg-slate-100 text-slate-400 hover:bg-slate-200 hover:text-slate-700"
+                      : "bg-slate-100 text-slate-700 hover:bg-slate-200"
                 }`}
               >
+                {topicId === "custom" && isTopicLocked && (
+                  <Lock className="h-3 w-3 opacity-80" />
+                )}
                 Custom Topic
               </button>
             </div>
 
-            {completedSessions > 0 && mode === "mutemind" && (
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-1 text-xs font-medium text-emerald-800">
-                <ShieldCheck className="h-3.5 w-3.5" />
-                Fading Nudge: Try staying on Level 1 flags for Task{" "}
-                {completedSessions + 1}
+            {isTopicLocked && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
+                <Lock className="h-3 w-3" />
+                Locked to active draft
               </span>
             )}
           </div>
+
+          {pendingTopicSwitch && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+              <span>
+                Switch to <strong>{pendingTopicLabel}</strong>? This clears your
+                current draft and flags so topics never mix.
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => resetWorkspace(pendingTopicSwitch)}
+                  className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-slate-800"
+                >
+                  Confirm Switch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPendingTopicSwitch(null)}
+                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Keep Current
+                </button>
+              </div>
+            </div>
+          )}
 
           {topicId === "custom" ? (
             <input
               type="text"
               value={customTopic}
               onChange={(e) => setCustomTopic(e.target.value)}
+              disabled={hasScanned}
               placeholder="Enter any policy question or argument prompt..."
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none"
+              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-slate-900 focus:outline-none disabled:bg-slate-50 disabled:text-slate-500"
             />
           ) : (
-            <p className="text-sm leading-relaxed text-slate-700">
+            <p className="text-xs leading-relaxed text-slate-700 sm:text-sm">
               {activePrompt}
             </p>
           )}
@@ -745,37 +847,33 @@ export default function MuteMindApp() {
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-3">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Comparison Mode: Normal Chat AI
+                  Baseline Contrast: Normal Chat AI
                 </h2>
                 <p className="text-xs text-slate-500">
-                  This shows how a normal chatbot instantly writes the answer
-                  for you. Switch back to{" "}
-                  <span className="font-semibold text-slate-700">
-                    MuteMind Redesign
-                  </span>{" "}
-                  at the top right to see the difference.
+                  On the exact same dilemma, a standard chatbot writes ~120
+                  words for you immediately. Switch to{" "}
+                  <strong>MuteMind</strong> above to contrast.
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => {
+                onClick={() =>
                   setChatInput(
                     "Write a short paragraph answering this topic for me."
-                  );
-                }}
+                  )
+                }
                 className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
               >
-                Fill sample prompt
+                Try typical student prompt
               </button>
             </div>
 
             <div className="mb-4 max-h-96 space-y-3 overflow-y-auto rounded-lg bg-slate-50 p-4">
               {chatMessages.length === 0 ? (
                 <p className="text-center text-xs text-slate-500">
-                  Click{" "}
-                  <span className="font-semibold">Fill sample prompt</span> and
-                  hit <span className="font-semibold">Send</span> to see how a
-                  regular AI chatbot answers this dilemma.
+                  Ask the chatbot to answer{" "}
+                  <strong>{activeTopicLabel}</strong> to see the default
+                  outsourcing loop.
                 </p>
               ) : (
                 chatMessages.map((m, idx) => (
@@ -830,18 +928,23 @@ export default function MuteMindApp() {
         ) : finished ? (
           /* QUIET FINISH / COGNITIVE REFLECTION RECORD */
           <section className="mx-auto max-w-2xl space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-            <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Session Complete — Clean Exit
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800">
+                    <ShieldCheck className="h-3.5 w-3.5" />
+                    Clean Exit
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-700">
+                    <Lock className="h-3 w-3" />
+                    {activeTopicLabel}
+                  </span>
+                </div>
                 <h2 className="mt-2 text-lg font-semibold text-slate-900">
                   Quiet Independence Trace
                 </h2>
                 <p className="text-xs text-slate-500">
-                  No scores, no rankings, no follow-up chat loops. Just a calm
-                  record of your own thinking and revisions.
+                  No scores, no rankings, no follow-up chat loops — just a transparent record of your own reasoning.
                 </p>
               </div>
               <button
@@ -854,6 +957,31 @@ export default function MuteMindApp() {
               </button>
             </div>
 
+            {/* 1-Beat Normal Chat AI vs. MuteMind Contrast Strip */}
+            <div className="grid gap-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-2">
+              <div className="rounded-lg border border-slate-200 bg-white p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                  Normal Chat AI (Baseline)
+                </p>
+                <p className="mt-1 text-xs text-slate-600">
+                  Generates a ~120-word answer on demand — easy to copy without
+                  forming your own stance first.
+                </p>
+              </div>
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3">
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-emerald-800">
+                  MuteMind (This Session)
+                </p>
+                <p className="mt-1 text-xs font-medium text-emerald-950">
+                  AI wrote <strong>0 words</strong>. You wrote{" "}
+                  <strong>{wordCount} words</strong> across{" "}
+                  <strong>{scanRounds}</strong> scan
+                  {scanRounds === 1 ? "" : "s"} and made{" "}
+                  <strong>{totalKept + totalDismissed}</strong> flag decisions.
+                </p>
+              </div>
+            </div>
+
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm leading-relaxed text-slate-800">
               {draft}
             </div>
@@ -861,12 +989,33 @@ export default function MuteMindApp() {
             {didRevise && (
               <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3.5 text-xs">
                 <p className="font-semibold text-sky-950">
-                  Your Self-Revision Record (AI wrote 0 words)
+                  Before → After Self-Revision Trace (AI wrote 0 words)
                 </p>
                 <p className="mt-1.5 text-[11px] font-medium text-slate-500">
-                  First draft before flags:
+                  Initial draft before first scan:
                 </p>
                 <p className="mt-0.5 italic text-slate-600">{initialDraft}</p>
+              </div>
+            )}
+
+            {/* Final Confidence Confirm (if not already tapped) */}
+            {postConfidence === null && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2.5">
+                <p className="text-xs font-semibold text-amber-950">
+                  Set your final confidence to record shift (1–5):
+                </p>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map((num) => (
+                    <button
+                      key={num}
+                      type="button"
+                      onClick={() => setPostConfidence(num)}
+                      className="h-7 w-7 rounded-full border border-amber-300 bg-white text-xs font-semibold text-slate-800 hover:bg-slate-900 hover:text-white"
+                    >
+                      {num}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -877,25 +1026,42 @@ export default function MuteMindApp() {
                   100% Yours
                 </p>
                 <p className="text-[10px] text-slate-500">
-                  {didRevise ? "Revised after flags" : "Original draft kept"}
+                  {didRevise ? "Self-revised" : "Original kept"}
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
-                <p className="text-[11px] text-slate-500">Highest Help Used</p>
+                <p className="text-[11px] text-slate-500">Scaffold Fading</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-900">
-                  Level {highestRungUsed} of 3
+                  Max L{highestRungUsed} / 3
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {scaffoldStageLabel}
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
                 <p className="text-[11px] text-slate-500">Confidence Shift</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-900">
-                  {confidence ?? "-"} → {postConfidence ?? confidence ?? "-"} / 5
+                  {confidence ?? "-"} → {postConfidence ?? "?"} / 5
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {confidenceDelta === null
+                    ? "Tap final above"
+                    : confidenceDelta > 0
+                      ? `+${confidenceDelta} calibration`
+                      : confidenceDelta < 0
+                        ? `${confidenceDelta} recalibrated`
+                        : "Steady confidence"}
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
-                <p className="text-[11px] text-slate-500">Your Flag Choices</p>
+                <p className="text-[11px] text-slate-500">
+                  Cumulative Choices
+                </p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-900">
-                  {acceptedCount} kept · {dismissedCount} dismissed
+                  {totalKept} kept · {totalDismissed} dismissed
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  Across {scanRounds} scan{scanRounds === 1 ? "" : "s"}
                 </p>
               </div>
             </div>
@@ -918,132 +1084,165 @@ export default function MuteMindApp() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                Try Next Topic
+                Try Next Dilemma (L3 Faded)
               </button>
             </div>
           </section>
         ) : (
           /* MODE 2: MUTEMIND NON-CONVERSATIONAL WORKSPACE */
-          <div className="grid gap-5 lg:grid-cols-12">
-            {/* LEFT: ATTEMPT-FIRST WRITING SPACE */}
-            <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-7">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Step 1: Write Your Own Argument First
-                  </h2>
-                  <p className="text-xs text-slate-500">
-                    Type 2–4 short sentences (at least {MIN_WORDS} words). Your
-                    draft auto-saves if you refresh.
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
+          <div className="space-y-3">
+            {/* Mobile Pane Switcher (eliminates long mobile scrolling) */}
+            <div className="sticky top-[57px] z-10 grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white/95 p-1 shadow-xs backdrop-blur lg:hidden">
+              <button
+                type="button"
+                onClick={() => setMobilePane("draft")}
+                className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  mobilePane === "draft"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                1. Your Draft ({wordCount}w)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobilePane("help")}
+                className={`rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                  mobilePane === "help"
+                    ? "bg-slate-900 text-white"
+                    : "text-slate-600 hover:bg-slate-100"
+                }`}
+              >
+                2. Flags &amp; Help {hasScanned ? `(${flags.length})` : "(Locked)"}
+              </button>
+            </div>
+
+            <div className="grid gap-5 lg:grid-cols-12">
+              {/* LEFT: ATTEMPT-FIRST WRITING SPACE */}
+              <section
+                className={`space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-7 ${
+                  mobilePane === "help" ? "hidden lg:block" : "block"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-slate-900">
+                      Step 1: Write Your Own Argument First
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Type 2–4 short sentences ({MIN_WORDS}+ words). Auto-saves
+                      across refreshes.
+                    </p>
+                  </div>
                   {draft.trim().length > 0 && (
                     <button
                       type="button"
                       onClick={() => resetWorkspace()}
-                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50"
                     >
-                      Clear
+                      Reset
                     </button>
                   )}
-                  {topicId !== "custom" && (
+                </div>
+
+                <textarea
+                  ref={mainDraftRef}
+                  rows={5}
+                  value={draft}
+                  onChange={(e) => setDraft(e.target.value)}
+                  placeholder={`Write your own stance here... (at least ${MIN_WORDS} words, e.g., 2–4 short sentences)`}
+                  className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
+                />
+
+                {/* Quiet de-emphasized sample preview link (only when empty) */}
+                {draft.trim().length === 0 && topicId !== "custom" && (
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       onClick={() => {
                         setDraft(SAMPLE_DRAFTS[topicId] ?? "");
                         setConfidence(3);
                       }}
-                      className="rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100"
+                      className="text-[11px] font-medium text-slate-400 underline hover:text-slate-600"
                     >
-                      Load sample draft
+                      Just testing? Load a flawed sample draft
                     </button>
+                  </div>
+                )}
+
+                {/* Confidence Calibration */}
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div
+                    className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 transition ${
+                      wordCount >= MIN_WORDS && confidence === null
+                        ? "border-amber-300 bg-amber-50/70"
+                        : "border-slate-200 bg-slate-50"
+                    }`}
+                  >
+                    <div>
+                      <p className="text-xs font-semibold text-slate-800">
+                        Before scan (1–5)
+                      </p>
+                      <p className="text-[10px] text-slate-500">
+                        {wordCount} / {MIN_WORDS}+ words
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[1, 2, 3, 4, 5].map((num) => (
+                        <button
+                          key={num}
+                          type="button"
+                          onClick={() => setConfidence(num)}
+                          className={`h-7 w-7 rounded-full text-xs font-semibold transition ${
+                            confidence === num
+                              ? "bg-slate-900 text-white"
+                              : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                          }`}
+                        >
+                          {num}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {hasScanned && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/50 px-3 py-2.5">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">
+                          After revising (1–5)
+                        </p>
+                        <p className="text-[10px] text-slate-500">
+                          Records confidence shift
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        {[1, 2, 3, 4, 5].map((num) => (
+                          <button
+                            key={num}
+                            type="button"
+                            onClick={() => setPostConfidence(num)}
+                            className={`h-7 w-7 rounded-full text-xs font-semibold transition ${
+                              postConfidence === num
+                                ? "bg-emerald-700 text-white"
+                                : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                            }`}
+                          >
+                            {num}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
-              </div>
 
-              <textarea
-                rows={6}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                placeholder={`Start typing your view here... (at least ${MIN_WORDS} words, e.g., 2–4 short sentences)`}
-                className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
-              />
-
-              {/* Confidence Calibration Gate */}
-              <div
-                className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-3 transition ${
-                  wordCount >= MIN_WORDS && confidence === null
-                    ? "border-amber-300 bg-amber-50/70"
-                    : "border-slate-200 bg-slate-50"
-                }`}
-              >
-                <div>
-                  <p className="text-xs font-semibold text-slate-800">
-                    Initial confidence BEFORE checking flags (1–5)
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    1 = Just guessing · 5 = Very sure ({wordCount} / {MIN_WORDS}
-                    + words)
-                  </p>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  {[1, 2, 3, 4, 5].map((num) => (
-                    <button
-                      key={num}
-                      type="button"
-                      onClick={() => setConfidence(num)}
-                      className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
-                        confidence === num
-                          ? "bg-slate-900 text-white"
-                          : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                      }`}
-                    >
-                      {num}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {hasScanned && (
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
-                  <div>
-                    <p className="text-xs font-semibold text-slate-800">
-                      Final confidence AFTER reviewing flags (1–5)
-                    </p>
-                    <p className="text-[11px] text-slate-500">
-                      Update after revising your draft (recorded on your exit
-                      trace)
-                    </p>
+                {scanError && (
+                  <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    {scanError}
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    {[1, 2, 3, 4, 5].map((num) => (
-                      <button
-                        key={num}
-                        type="button"
-                        onClick={() => setPostConfidence(num)}
-                        className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
-                          postConfidence === num
-                            ? "bg-emerald-700 text-white"
-                            : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
-                        }`}
-                      >
-                        {num}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+                )}
 
-              {scanError && (
-                <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  {scanError}
-                </div>
-              )}
-
-              {/* Primary Action Row + Live Next-Step Helper */}
-              <div className="space-y-2">
+                {/* Action Row */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <button
                     type="button"
@@ -1053,10 +1252,10 @@ export default function MuteMindApp() {
                   >
                     <Eye className="h-4 w-4" />
                     {scanning
-                      ? "Scanning your draft..."
+                      ? "Scanning..."
                       : hasScanned
-                        ? "Re-Check My Thinking"
-                        : "Step 2: Check My Thinking"}
+                        ? `Re-Check Draft (Round ${scanRounds + 1})`
+                        : "Check My Thinking"}
                   </button>
 
                   {wordCount >= MIN_WORDS && (
@@ -1071,336 +1270,578 @@ export default function MuteMindApp() {
                   )}
                 </div>
 
-                <p
-                  className={`text-xs font-medium ${
-                    canScan && !hasScanned
-                      ? "text-emerald-700"
-                      : "text-slate-500"
-                  }`}
-                >
-                  {nextActionHint}
-                </p>
-              </div>
-
-              {/* Interactive Highlighted Draft View */}
-              {hasScanned && (
-                <div
-                  ref={resultsRef}
-                  className="space-y-3 border-t border-slate-200 pt-4"
-                >
-                  <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-                    {flags.length === 0 ? (
-                      <>
-                        <span className="font-semibold">
-                          No structural gaps flagged:
-                        </span>{" "}
-                        Your draft already covers a clear stance and reasoning.
-                        You can still test Level 2 clues or click Finish
-                        Session.
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-semibold">
-                          Scan complete ({flags.length} flag
-                          {flags.length === 1 ? "" : "s"} found):
-                        </span>{" "}
-                        Click any underlined highlight below or review the cards
-                        in the Help Ladder, then edit your paragraph above.
-                      </>
-                    )}
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                      Your Draft With Silent Flags
-                    </h3>
-                    <div className="flex flex-wrap gap-1.5 text-[11px]">
-                      {(Object.keys(FLAG_META) as FlagType[]).map((ft) => (
-                        <span
-                          key={ft}
-                          className={`rounded border px-2 py-0.5 ${FLAG_META[ft].badge}`}
-                        >
-                          {FLAG_META[ft].symbol} {FLAG_META[ft].label}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-4 text-sm">
-                    {renderHighlightedDraft(
-                      draft,
-                      flags,
-                      selectedFlagId,
-                      (id) => setSelectedFlagId(id)
-                    )}
-                  </div>
-                </div>
-              )}
-            </section>
-
-            {/* RIGHT: 3-LEVEL QUIET HELP LADDER */}
-            <aside className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900">
-                    Step 3: Quiet Help Ladder
-                  </h2>
+                {!canScan && !scanning && (
                   <p className="text-xs text-slate-500">
-                    You choose how much help you want. AI can be wrong—override
-                    freely.
+                    {wordsRemaining > 0 && confidence === null
+                      ? `Write ${wordsRemaining} more words & pick initial confidence (1–5) to scan.`
+                      : wordsRemaining > 0
+                        ? `Write ${wordsRemaining} more words to scan.`
+                        : "Pick initial confidence (1–5) above to scan."}
                   </p>
-                </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                  {hasScanned ? `Level ${activeRung} of 3` : "Locked"}
-                </span>
-              </div>
+                )}
 
-              {!hasScanned ? (
-                <div className="space-y-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4">
-                  <p className="text-xs font-semibold text-slate-800">
-                    Finish Step 1 &amp; click Check My Thinking to unlock 3
-                    quiet help levels:
-                  </p>
-                  <ul className="space-y-2 text-xs text-slate-600">
-                    <li className="flex items-start gap-2">
-                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
-                        L1
-                      </span>
-                      <span>
-                        <strong>Silent Flags:</strong> Spots missing proof,
-                        clashes, or repeated lines in your own text.
-                      </span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
-                        L2
-                      </span>
-                      <span>
-                        <strong>4 Clue Buttons:</strong> Short thinking prompts
-                        if you feel stuck—still no AI essay.
-                      </span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
-                        L3
-                      </span>
-                      <span>
-                        <strong>Plain Fact Cards:</strong> Short verified
-                        research snippets with real links.
-                      </span>
-                    </li>
-                  </ul>
-                </div>
-              ) : (
-                <div className="space-y-4">
-                  {/* LEVEL 1: OVERRIDABLE FLAGS */}
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                        <Eye className="h-3.5 w-3.5" />
-                        Level 1 — Clickable Flags (Lightest)
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        Keep or Dismiss each
-                      </span>
+                {/* Interactive Highlighted Draft View */}
+                {hasScanned && (
+                  <div className="space-y-2.5 border-t border-slate-200 pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Highlighted Draft ({flags.length} flag
+                        {flags.length === 1 ? "" : "s"})
+                      </h3>
+                      <div className="flex flex-wrap gap-1 text-[10px]">
+                        {(Object.keys(FLAG_META) as FlagType[]).map((ft) => (
+                          <span
+                            key={ft}
+                            className={`rounded border px-1.5 py-0.5 ${FLAG_META[ft].badge}`}
+                          >
+                            {FLAG_META[ft].symbol} {FLAG_META[ft].label}
+                          </span>
+                        ))}
+                      </div>
                     </div>
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3.5 text-sm">
+                      {renderHighlightedDraft(
+                        draft,
+                        flags,
+                        selectedFlagId,
+                        (id) => {
+                          setSelectedFlagId(id);
+                          setActiveRung(1);
+                          setMobilePane("help");
+                        }
+                      )}
+                    </div>
+                  </div>
+                )}
+              </section>
 
-                    {flags.length === 0 ? (
-                      <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
-                        No significant gaps detected on this draft. Try Level 2
-                        clues below to stress-test your point, or click Finish
-                        Session.
+              {/* RIGHT: TABBED & VISUALLY FADING HELP LADDER */}
+              <aside
+                className={`space-y-4 rounded-xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5 lg:col-span-5 ${
+                  mobilePane === "draft" ? "hidden lg:block" : "block"
+                }`}
+              >
+                {/* Header + Visual Fading Scaffold Meter */}
+                <div className="space-y-2.5 border-b border-slate-100 pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-semibold text-slate-900">
+                        Fading Help Ladder
+                      </h2>
+                      <p className="text-[11px] text-slate-500">
+                        Scaffolds step back as your reasoning strengthens.
                       </p>
-                    ) : (
-                      <div className="space-y-2">
-                        {flags.map((flag) => {
-                          const meta = FLAG_META[flag.type];
-                          const isSelected = selectedFlagId === flag.id;
-                          return (
-                            <div
-                              key={flag.id}
-                              onClick={() => setSelectedFlagId(flag.id)}
-                              className={`cursor-pointer rounded-lg border p-3 transition ${
-                                flag.status === "dismissed"
-                                  ? "border-slate-200 bg-slate-50 opacity-75"
-                                  : meta.border
-                              } ${isSelected ? "ring-1 ring-slate-900" : ""}`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span
-                                  className={`rounded border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
-                                >
-                                  {meta.symbol} {meta.label}
-                                </span>
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateFlagStatus(flag.id, "accepted");
-                                    }}
-                                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                                      flag.status === "accepted"
-                                        ? "bg-emerald-700 text-white"
-                                        : "bg-white text-slate-700 hover:bg-slate-100"
-                                    }`}
-                                  >
-                                    <Check className="h-3 w-3" />
-                                    Keep
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      updateFlagStatus(flag.id, "dismissed");
-                                    }}
-                                    className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                                      flag.status === "dismissed"
-                                        ? "bg-slate-700 text-white"
-                                        : "bg-white text-slate-700 hover:bg-slate-100"
-                                    }`}
-                                  >
-                                    <X className="h-3 w-3" />
-                                    Dismiss
-                                  </button>
-                                </div>
-                              </div>
-                              <p className="mt-2 text-xs italic text-slate-600">
-                                &ldquo;{flag.quote}&rdquo;
-                              </p>
-                              <p className="mt-1 text-xs font-medium text-slate-900">
-                                {flag.note}
-                              </p>
+                    </div>
+                    <span
+                      className={`rounded-full px-2.5 py-1 text-[10px] font-semibold ${
+                        isL2Faded
+                          ? "bg-emerald-100 text-emerald-800"
+                          : isL3Faded
+                            ? "bg-sky-100 text-sky-800"
+                            : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {scaffoldStageLabel}
+                    </span>
+                  </div>
 
-                              {flag.status === "dismissed" && (
-                                <div
-                                  className="mt-2 border-t border-slate-200 pt-2"
-                                  onClick={(e) => e.stopPropagation()}
-                                >
-                                  <p className="mb-1 text-[10px] font-medium text-slate-500">
-                                    AI can be wrong — why dismiss? (optional)
-                                  </p>
-                                  <div className="flex flex-wrap gap-1">
-                                    {DISMISS_REASONS.map((r) => (
-                                      <button
-                                        key={r.key}
-                                        type="button"
-                                        onClick={() =>
-                                          updateDismissReason(flag.id, r.key)
-                                        }
-                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
-                                          flag.dismissReason === r.key
-                                            ? "border-slate-900 bg-slate-900 text-white"
-                                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
-                                        }`}
-                                      >
-                                        {r.label}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
+                  {/* Visual Fading Bar */}
+                  {hasScanned && (
+                    <div className="grid grid-cols-3 gap-1.5 text-[10px] font-semibold">
+                      <div className="rounded-md border border-slate-900 bg-slate-900 px-2 py-1 text-center text-white">
+                        L1 Flags · Active
+                      </div>
+                      <div
+                        className={`rounded-md border px-2 py-1 text-center transition ${
+                          isL2Faded
+                            ? "border-dashed border-emerald-300 bg-emerald-50 text-emerald-700 opacity-75"
+                            : "border-slate-200 bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        L2 Clues · {isL2Faded ? "Faded" : "Open"}
+                      </div>
+                      <div
+                        className={`rounded-md border px-2 py-1 text-center transition ${
+                          isL3Faded
+                            ? "border-dashed border-emerald-300 bg-emerald-50 text-emerald-700 opacity-75"
+                            : "border-slate-200 bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        L3 Facts · {isL3Faded ? "Faded" : "Open"}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Mobile Inline Quick-Edit Drawer (edit while reading flags!) */}
+                {hasScanned && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 lg:hidden">
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setQuickEditOpen((prev) => !prev)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                        {quickEditOpen
+                          ? "Hide Quick Draft Editor"
+                          : "Edit Draft While Reading Flags"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleScan}
+                        disabled={!canScan}
+                        className="rounded-md bg-slate-900 px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-40"
+                      >
+                        {scanning ? "..." : "Re-Check"}
+                      </button>
+                    </div>
+                    {quickEditOpen && (
+                      <div className="mt-2 space-y-2">
+                        <textarea
+                          ref={quickEditRef}
+                          rows={4}
+                          value={draft}
+                          onChange={(e) => setDraft(e.target.value)}
+                          className="w-full rounded-md border border-slate-300 bg-white p-2 text-xs leading-relaxed focus:border-slate-900 focus:outline-none"
+                        />
+                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                          <span>{wordCount} words</span>
+                          <button
+                            type="button"
+                            onClick={handleFinish}
+                            className="font-semibold text-emerald-700 underline"
+                          >
+                            Finish Session →
+                          </button>
+                        </div>
                       </div>
                     )}
                   </div>
+                )}
 
-                  {/* LEVEL 2: BLIND-SPOT COMPASS */}
-                  <div className="space-y-2 border-t border-slate-200 pt-4">
-                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                      <Compass className="h-3.5 w-3.5" />
-                      Level 2 — 4 Thinking Clues (If Stuck)
-                    </span>
-                    <div className="grid grid-cols-2 gap-2">
-                      {COMPASS_ITEMS.map((item) => (
-                        <button
-                          key={item.key}
-                          type="button"
-                          onClick={() => openCompass(item.key)}
-                          className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
-                            activeCompass === item.key
-                              ? "border-slate-900 bg-slate-900 text-white"
-                              : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-                          }`}
-                        >
-                          {item.label}
-                        </button>
-                      ))}
+                {!hasScanned ? (
+                  <div className="space-y-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4">
+                    <p className="text-xs font-semibold text-slate-800">
+                      Write your own view first to unlock the 3-level ladder:
+                    </p>
+                    <ul className="space-y-2 text-xs text-slate-600">
+                      <li className="flex items-start gap-2">
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                          L1
+                        </span>
+                        <span>
+                          <strong>Silent Flags:</strong> Clickable reasoning
+                          checks on your exact sentences.
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                          L2
+                        </span>
+                        <span>
+                          <strong>Clues + Stress-Test:</strong> Short blind-spot
+                          prompts and a 1-line pushback.
+                        </span>
+                      </li>
+                      <li className="flex items-start gap-2">
+                        <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[10px] font-bold text-slate-800">
+                          L3
+                        </span>
+                        <span>
+                          <strong>Verified Fact Cards:</strong> Short cited
+                          snippets that fade away as your draft improves.
+                        </span>
+                      </li>
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="space-y-3.5">
+                    {/* Compact Segmented Tabs for L1 / L2 / L3 */}
+                    <div className="grid grid-cols-3 gap-1 rounded-lg bg-slate-100 p-1 text-xs font-medium">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectLadderTab(1)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                          activeRung === 1
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        L1 ({flags.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectLadderTab(2)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                          activeRung === 2
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : isL2Faded
+                              ? "text-slate-400 hover:text-slate-700"
+                              : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {isL2Faded ? (
+                          <Lock className="h-3 w-3" />
+                        ) : (
+                          <Compass className="h-3.5 w-3.5" />
+                        )}
+                        L2 Clues
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectLadderTab(3)}
+                        className={`inline-flex items-center justify-center gap-1 rounded-md px-2 py-1.5 transition ${
+                          activeRung === 3
+                            ? "bg-white text-slate-900 shadow-xs"
+                            : isL3Faded
+                              ? "text-slate-400 hover:text-slate-700"
+                              : "text-slate-600 hover:text-slate-900"
+                        }`}
+                      >
+                        {isL3Faded ? (
+                          <Lock className="h-3 w-3" />
+                        ) : (
+                          <BookOpen className="h-3.5 w-3.5" />
+                        )}
+                        L3 Facts
+                      </button>
                     </div>
 
-                    {activeCompass && (
-                      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
-                        <p className="text-xs font-medium text-slate-800">
-                          {
-                            COMPASS_ITEMS.find((c) => c.key === activeCompass)
-                              ?.cue
-                          }
+                    {/* TAB 1: OVERRIDABLE FLAGS */}
+                    {activeRung === 1 && (
+                      <div className="space-y-2.5">
+                        {flags.length === 0 ? (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs text-emerald-950">
+                            <p className="font-semibold">
+                              Strong draft — 0 structural gaps flagged.
+                            </p>
+                            <p className="mt-1 text-emerald-800">
+                              Higher scaffolds have faded so you can finish
+                              independently, or test yourself with a Level 2
+                              stress-test.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            {flags.map((flag) => {
+                              const meta = FLAG_META[flag.type];
+                              const isSelected = selectedFlagId === flag.id;
+                              return (
+                                <div
+                                  key={flag.id}
+                                  onClick={() => setSelectedFlagId(flag.id)}
+                                  className={`cursor-pointer rounded-lg border p-3 transition ${
+                                    flag.status === "dismissed"
+                                      ? "border-slate-200 bg-slate-50 opacity-75"
+                                      : meta.border
+                                  } ${isSelected ? "ring-1 ring-slate-900" : ""}`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span
+                                      className={`rounded border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
+                                    >
+                                      {meta.symbol} {meta.label}
+                                    </span>
+                                    <div className="flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          updateFlagStatus(flag.id, "accepted");
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                          flag.status === "accepted"
+                                            ? "bg-emerald-700 text-white"
+                                            : "bg-white text-slate-700 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        <Check className="h-3 w-3" />
+                                        Keep
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          updateFlagStatus(
+                                            flag.id,
+                                            "dismissed"
+                                          );
+                                        }}
+                                        className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                                          flag.status === "dismissed"
+                                            ? "bg-slate-700 text-white"
+                                            : "bg-white text-slate-700 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        <X className="h-3 w-3" />
+                                        Dismiss
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <p className="mt-2 text-xs italic text-slate-600">
+                                    &ldquo;{flag.quote}&rdquo;
+                                  </p>
+                                  <p className="mt-1 text-xs font-medium text-slate-900">
+                                    {flag.note}
+                                  </p>
+
+                                  {flag.status === "dismissed" && (
+                                    <div
+                                      className="mt-2 border-t border-slate-200 pt-2"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <p className="mb-1 text-[10px] font-medium text-slate-500">
+                                        AI can be wrong — why dismiss?
+                                        (optional)
+                                      </p>
+                                      <div className="flex flex-wrap gap-1">
+                                        {DISMISS_REASONS.map((r) => (
+                                          <button
+                                            key={r.key}
+                                            type="button"
+                                            onClick={() =>
+                                              updateDismissReason(
+                                                flag.id,
+                                                r.key
+                                              )
+                                            }
+                                            className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                                              flag.dismissReason === r.key
+                                                ? "border-slate-900 bg-slate-900 text-white"
+                                                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                                            }`}
+                                          >
+                                            {r.label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+
+                        <p className="text-[11px] text-slate-500">
+                          Session choices so far:{" "}
+                          <strong>{totalKept} kept</strong> ·{" "}
+                          <strong>{totalDismissed} dismissed</strong>
                         </p>
-                        {!showL3Card && (
-                          <button
-                            type="button"
-                            onClick={openLevel3}
-                            className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
-                          >
-                            <BookOpen className="h-3 w-3" />
-                            Need real facts? Open Level 3 Fact Card
-                          </button>
+                      </div>
+                    )}
+
+                    {/* TAB 2: BLIND-SPOT COMPASS + CALM STRESS-TEST */}
+                    {activeRung === 2 && (
+                      <div className="space-y-3">
+                        {isL2Faded ? (
+                          <div className="space-y-2.5 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/70 p-4 text-center">
+                            <p className="text-xs font-semibold text-emerald-950">
+                              Level 2 Faded — You&apos;re Ready to Reason Solo
+                            </p>
+                            <p className="text-[11px] text-emerald-800">
+                              Your revised draft triggered 0 improvement flags.
+                              MuteMind steps back automatically so you stay
+                              independent.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setL2ManuallyUnlocked(true);
+                                setHighestRungUsed((prev) =>
+                                  prev < 2 ? 2 : prev
+                                );
+                              }}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100"
+                            >
+                              <Unlock className="h-3.5 w-3.5" />
+                              Unlock Clues Anyway
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="grid grid-cols-2 gap-2">
+                              {COMPASS_ITEMS.map((item) => (
+                                <button
+                                  key={item.key}
+                                  type="button"
+                                  onClick={() => openCompass(item.key)}
+                                  className={`rounded-lg border px-3 py-2 text-left text-xs font-medium transition ${
+                                    activeCompass === item.key
+                                      ? "border-slate-900 bg-slate-900 text-white"
+                                      : "border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                                  }`}
+                                >
+                                  {item.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {activeCompass && (
+                              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                                <p className="text-xs font-medium text-slate-800">
+                                  {
+                                    COMPASS_ITEMS.find(
+                                      (c) => c.key === activeCompass
+                                    )?.cue
+                                  }
+                                </p>
+                                <button
+                                  type="button"
+                                  onClick={openLevel3}
+                                  className="mt-2 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100"
+                                >
+                                  <BookOpen className="h-3 w-3" />
+                                  Open matching Level 3 Fact Card
+                                </button>
+                              </div>
+                            )}
+
+                            {/* Calm 1-Line Counter-Stance Stress-Test */}
+                            <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-sky-950">
+                                  <Sparkles className="h-3.5 w-3.5" />
+                                  Stress-Test Your Claim (1-Line Pushback)
+                                </span>
+                                {!stressTestOpened && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setStressTestOpened(true)}
+                                    className="rounded-md bg-sky-900 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-800"
+                                  >
+                                    Show Pushback
+                                  </button>
+                                )}
+                              </div>
+                              {stressTestOpened ? (
+                                <div className="mt-2 space-y-2">
+                                  <p className="text-xs leading-relaxed text-sky-950">
+                                    {stressTestPrompt}
+                                  </p>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setQuickEditOpen(true);
+                                      setTimeout(() => {
+                                        quickEditRef.current?.focus();
+                                        mainDraftRef.current?.focus();
+                                      }, 50);
+                                    }}
+                                    className="text-[11px] font-semibold text-sky-800 underline hover:text-sky-950"
+                                  >
+                                    Add 1 sentence defending your view →
+                                  </button>
+                                </div>
+                              ) : (
+                                <p className="mt-1 text-[11px] text-sky-800">
+                                  Want deeper friction? Test your argument
+                                  against one calm counter-objection (still 0 AI
+                                  prose).
+                                </p>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+
+                    {/* TAB 3: VERIFIED FACT CARDS (VISUALLY FADES WHEN STRONG) */}
+                    {activeRung === 3 && (
+                      <div className="space-y-3">
+                        {isL3Faded ? (
+                          <div className="space-y-2.5 rounded-lg border border-dashed border-emerald-300 bg-emerald-50/70 p-4 text-center">
+                            <p className="text-xs font-semibold text-emerald-950">
+                              Level 3 Faded — Stronger Argument Detected
+                            </p>
+                            <p className="text-[11px] text-emerald-800">
+                              Because you{" "}
+                              {completedSessions > 0
+                                ? `already completed ${completedSessions} session${completedSessions === 1 ? "" : "s"}`
+                                : "strengthened your draft with evidence"}
+                              , MuteMind fades external fact cards first to keep
+                              you thinking independently.
+                            </p>
+                            <button
+                              type="button"
+                              onClick={openLevel3}
+                              className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-white px-3 py-1.5 text-xs font-medium text-emerald-900 hover:bg-emerald-100"
+                            >
+                              <Unlock className="h-3.5 w-3.5" />
+                              Unlock Verified Fact Cards
+                            </button>
+                          </div>
+                        ) : currentTopic ? (
+                          <div className="space-y-2.5">
+                            <div className="flex flex-wrap gap-1">
+                              {COMPASS_ITEMS.map((item) => (
+                                <button
+                                  key={item.key}
+                                  type="button"
+                                  onClick={() => {
+                                    setActiveCompass(item.key);
+                                    setShowL3Card(true);
+                                    setHighestRungUsed(3);
+                                  }}
+                                  className={`rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                                    (activeCompass ?? currentTopic.cards[0]?.compass) ===
+                                    item.key
+                                      ? "bg-slate-900 text-white"
+                                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                                  }`}
+                                >
+                                  {item.label}
+                                </button>
+                              ))}
+                            </div>
+
+                            {matchedCard && (
+                              <div className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                  <h4 className="text-xs font-semibold text-slate-900">
+                                    {matchedCard.title}
+                                  </h4>
+                                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                                    <ShieldCheck className="h-3 w-3" />
+                                    Verified
+                                  </span>
+                                </div>
+                                <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
+                                  {matchedCard.snippet}
+                                </p>
+                                <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500">
+                                  <span>
+                                    {matchedCard.source} ({matchedCard.year})
+                                  </span>
+                                  <a
+                                    href={matchedCard.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex items-center gap-1 font-medium text-slate-800 underline hover:text-slate-950"
+                                  >
+                                    Source
+                                    <ExternalLink className="h-3 w-3" />
+                                  </a>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                            Anti-hallucination guardrail: Pre-verified source
+                            cards are locked to built-in dilemmas so the AI
+                            never invents fake links. Use Level 1 &amp; Level 2
+                            for custom topics.
+                          </div>
                         )}
                       </div>
                     )}
                   </div>
-
-                  {/* LEVEL 3: NEUTRAL REFERENCE SHELF */}
-                  {showL3Card && (
-                    <div className="space-y-2 border-t border-slate-200 pt-4">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800">
-                        <BookOpen className="h-3.5 w-3.5" />
-                        Level 3 — Verified Fact Card (No AI Essay)
-                      </span>
-
-                      {matchedCard ? (
-                        <div className="rounded-lg border border-slate-200 bg-white p-3.5 shadow-xs">
-                          <div className="flex items-center justify-between gap-2">
-                            <h4 className="text-xs font-semibold text-slate-900">
-                              {matchedCard.title}
-                            </h4>
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
-                              <ShieldCheck className="h-3 w-3" />
-                              Verified
-                            </span>
-                          </div>
-                          <p className="mt-1.5 text-xs leading-relaxed text-slate-700">
-                            {matchedCard.snippet}
-                          </p>
-                          <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-500">
-                            <span>
-                              {matchedCard.source} ({matchedCard.year})
-                            </span>
-                            <a
-                              href={matchedCard.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="inline-flex items-center gap-1 font-medium text-slate-800 underline hover:text-slate-950"
-                            >
-                              Source
-                              <ExternalLink className="h-3 w-3" />
-                            </a>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                          Anti-hallucination guardrail: Level 3 pre-verified
-                          source cards are locked to built-in study topics so
-                          the AI never invents fake links or leaks essays. Use
-                          Level 1 &amp; Level 2 for custom topics.
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </aside>
+                )}
+              </aside>
+            </div>
           </div>
         )}
       </main>

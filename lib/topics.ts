@@ -7,6 +7,15 @@ export const TRANSFER_QUESTION = {
     "Should colleges use AI software to automatically reject internship applications before a human ever reads them? Take a clear side and name one risk.",
 };
 
+export const STRESS_TEST_PROMPTS: Record<string, string> = {
+  attendance:
+    "Pushback: If a first-year student skips 60% of live classes relying on AI summaries and falls behind before midterms, why shouldn't colleges keep minimum attendance?",
+  ai_projects:
+    "Pushback: If one teammate pastes AI work nobody in the group actually understands, how would your rule keep grading fair without banning useful skills?",
+  custom:
+    "Pushback: What is the single strongest objection a skeptical professor or reviewer would raise against your conclusion?",
+};
+
 export const TOPICS: Topic[] = [
   {
     id: "attendance",
@@ -20,10 +29,10 @@ export const TOPICS: Topic[] = [
         compass: "facts",
         title: "Attendance & College Grades Meta-Analysis",
         snippet:
-          "A meta-analysis of 69 studies (21,195 students) by Credé, Roch & Kieszczynka found class attendance strongly predicts both course grades (r = .44) and overall college GPA.",
+          "A meta-analysis of 69 samples (21,195 students) by Credé, Roch & Kieszczynka found class attendance strongly predicts both course grades (ρ = .44) and overall college GPA (ρ = .41).",
         source: "Review of Educational Research",
         year: 2010,
-        url: "https://journals.sagepub.com/doi/10.3102/0034654310362998",
+        url: "https://doi.org/10.3102/0034654310362998",
         verified: true,
       },
       {
@@ -88,10 +97,10 @@ export const TOPICS: Topic[] = [
         compass: "other_side",
         title: "Employers Increasingly Expect AI Skills",
         snippet:
-          "The Microsoft & LinkedIn Work Trend Index reports 66% of leaders would not hire someone without AI skills, and 71% prefer a less experienced candidate who has them.",
+          "The 2024 Microsoft & LinkedIn Work Trend Index reports 66% of leaders would not hire someone without AI skills, and 71% prefer a less experienced candidate who has them.",
         source: "Microsoft & LinkedIn Work Trend Index",
         year: 2024,
-        url: "https://www.microsoft.com/en-us/worklab/work-trend-index",
+        url: "https://www.microsoft.com/en-us/worklab/work-trend-index/ai-at-work-is-here-now-comes-the-hard-part",
         verified: true,
       },
       {
@@ -100,8 +109,8 @@ export const TOPICS: Topic[] = [
         compass: "where_fails",
         title: "AI Detectors Misclassify Non-Native Writers",
         snippet:
-          "A Stanford study by Liang et al. found widely used GPT detectors falsely flagged 97.8% of human-written TOEFL essays as AI by at least one detector, making bans unfair.",
-        source: "Patterns / Stanford SCALE (arXiv)",
+          "A Stanford study by Liang et al. found seven widely used GPT detectors falsely flagged 97.8% of human-written TOEFL essays as AI by at least one detector, making bans unfair.",
+        source: "Patterns / Stanford (arXiv)",
         year: 2023,
         url: "https://arxiv.org/abs/2304.02819",
         verified: true,
