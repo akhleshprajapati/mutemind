@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   BookOpen,
@@ -17,7 +17,12 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { CompassType, FlagType, Level1Flag } from "@/lib/schema";
+import {
+  CompassType,
+  DismissReason,
+  FlagType,
+  Level1Flag,
+} from "@/lib/schema";
 import { TOPICS } from "@/lib/topics";
 
 type WorkspaceMode = "mutemind" | "chat";
@@ -27,35 +32,79 @@ interface ChatMsg {
   content: string;
 }
 
+interface SavedWorkspaceState {
+  mode: WorkspaceMode;
+  topicId: string;
+  customTopic: string;
+  showGuide: boolean;
+  draft: string;
+  initialDraft: string;
+  confidence: number | null;
+  postConfidence: number | null;
+  flags: Level1Flag[];
+  hasScanned: boolean;
+  activeRung: 1 | 2 | 3;
+  highestRungUsed: 1 | 2 | 3;
+  activeCompass: CompassType | null;
+  showL3Card: boolean;
+  finished: boolean;
+  completedSessions: number;
+  chatMessages: ChatMsg[];
+}
+
+const STORAGE_KEY = "mutemind_workspace_v2";
+const MIN_WORDS = 20;
+
 const FLAG_META: Record<
   FlagType,
-  { label: string; bg: string; border: string; badge: string }
+  {
+    symbol: string;
+    label: string;
+    bg: string;
+    underline: string;
+    border: string;
+    badge: string;
+  }
 > = {
   backed: {
+    symbol: "✓",
     label: "Backed up",
     bg: "bg-emerald-100 hover:bg-emerald-200 text-emerald-950",
+    underline: "underline decoration-emerald-600 decoration-2 decoration-solid underline-offset-2",
     border: "border-emerald-300 bg-emerald-50/70",
     badge: "bg-emerald-100 text-emerald-800 border-emerald-200",
   },
   needs_proof: {
+    symbol: "?",
     label: "Needs proof?",
     bg: "bg-amber-100 hover:bg-amber-200 text-amber-950",
+    underline: "underline decoration-amber-600 decoration-2 decoration-dashed underline-offset-2",
     border: "border-amber-300 bg-amber-50/70",
     badge: "bg-amber-100 text-amber-800 border-amber-200",
   },
   conflict: {
+    symbol: "≠",
     label: "Possible clash",
     bg: "bg-rose-100 hover:bg-rose-200 text-rose-950",
+    underline: "underline decoration-rose-600 decoration-2 decoration-wavy underline-offset-2",
     border: "border-rose-300 bg-rose-50/70",
     badge: "bg-rose-100 text-rose-800 border-rose-200",
   },
   repeated: {
+    symbol: "↻",
     label: "Repeated point",
     bg: "bg-violet-100 hover:bg-violet-200 text-violet-950",
+    underline: "underline decoration-violet-600 decoration-2 decoration-dotted underline-offset-2",
     border: "border-violet-300 bg-violet-50/70",
     badge: "bg-violet-100 text-violet-800 border-violet-200",
   },
 };
+
+const DISMISS_REASONS: { key: DismissReason; label: string }[] = [
+  { key: "valid_point", label: "My point is valid" },
+  { key: "ai_misread", label: "AI misread me" },
+  { key: "not_relevant", label: "Not relevant" },
+];
 
 const COMPASS_ITEMS: {
   key: CompassType;
@@ -140,7 +189,7 @@ function renderHighlightedDraft(
         key={r.flag.id}
         type="button"
         onClick={() => onSelect(r.flag.id)}
-        className={`inline rounded px-1 py-0.5 text-left transition ${meta.bg} ${
+        className={`inline rounded px-1 py-0.5 text-left transition ${meta.bg} ${meta.underline} ${
           isSelected ? "font-medium ring-2 ring-slate-900" : ""
         }`}
       >
@@ -160,6 +209,7 @@ function renderHighlightedDraft(
 }
 
 export default function MuteMindApp() {
+  const [hydrated, setHydrated] = useState<boolean>(false);
   const [mode, setMode] = useState<WorkspaceMode>("mutemind");
   const [topicId, setTopicId] = useState<string>(TOPICS[0].id);
   const [customTopic, setCustomTopic] = useState<string>("");
@@ -167,14 +217,14 @@ export default function MuteMindApp() {
 
   // MuteMind state
   const [draft, setDraft] = useState<string>("");
+  const [initialDraft, setInitialDraft] = useState<string>("");
   const [confidence, setConfidence] = useState<number | null>(null);
+  const [postConfidence, setPostConfidence] = useState<number | null>(null);
   const [flags, setFlags] = useState<Level1Flag[]>([]);
   const [selectedFlagId, setSelectedFlagId] = useState<string | null>(null);
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanError, setScanError] = useState<string>("");
   const [hasScanned, setHasScanned] = useState<boolean>(false);
-
-  // 3-Level Quiet Help Ladder state
   const [activeRung, setActiveRung] = useState<1 | 2 | 3>(1);
   const [highestRungUsed, setHighestRungUsed] = useState<1 | 2 | 3>(1);
   const [activeCompass, setActiveCompass] = useState<CompassType | null>(null);
@@ -183,7 +233,7 @@ export default function MuteMindApp() {
   const [completedSessions, setCompletedSessions] = useState<number>(0);
   const [copied, setCopied] = useState<boolean>(false);
 
-  // Normal Chat AI comparison state
+  // Chat AI baseline state
   const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState<string>("");
   const [chatLoading, setChatLoading] = useState<boolean>(false);
@@ -191,29 +241,136 @@ export default function MuteMindApp() {
 
   const resultsRef = useRef<HTMLDivElement | null>(null);
 
+  // Restore saved state on mount so page refreshes never wipe typed text
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const saved = JSON.parse(raw) as Partial<SavedWorkspaceState>;
+        if (saved.mode === "mutemind" || saved.mode === "chat") {
+          setMode(saved.mode);
+        }
+        if (typeof saved.topicId === "string" && saved.topicId) {
+          setTopicId(saved.topicId);
+        }
+        if (typeof saved.customTopic === "string") {
+          setCustomTopic(saved.customTopic);
+        }
+        if (typeof saved.showGuide === "boolean") {
+          setShowGuide(saved.showGuide);
+        }
+        if (typeof saved.draft === "string") setDraft(saved.draft);
+        if (typeof saved.initialDraft === "string") {
+          setInitialDraft(saved.initialDraft);
+        }
+        if (typeof saved.confidence === "number" || saved.confidence === null) {
+          setConfidence(saved.confidence);
+        }
+        if (
+          typeof saved.postConfidence === "number" ||
+          saved.postConfidence === null
+        ) {
+          setPostConfidence(saved.postConfidence);
+        }
+        if (Array.isArray(saved.flags)) setFlags(saved.flags);
+        if (typeof saved.hasScanned === "boolean") {
+          setHasScanned(saved.hasScanned);
+        }
+        if (saved.activeRung === 1 || saved.activeRung === 2 || saved.activeRung === 3) {
+          setActiveRung(saved.activeRung);
+        }
+        if (
+          saved.highestRungUsed === 1 ||
+          saved.highestRungUsed === 2 ||
+          saved.highestRungUsed === 3
+        ) {
+          setHighestRungUsed(saved.highestRungUsed);
+        }
+        if (saved.activeCompass) setActiveCompass(saved.activeCompass);
+        if (typeof saved.showL3Card === "boolean") {
+          setShowL3Card(saved.showL3Card);
+        }
+        if (typeof saved.finished === "boolean") setFinished(saved.finished);
+        if (typeof saved.completedSessions === "number") {
+          setCompletedSessions(saved.completedSessions);
+        }
+        if (Array.isArray(saved.chatMessages)) {
+          setChatMessages(saved.chatMessages);
+        }
+      }
+    } catch {
+      // Ignore corrupted localStorage
+    } finally {
+      setHydrated(true);
+    }
+  }, []);
+
+  // Auto-save whenever user types or updates state
+  useEffect(() => {
+    if (!hydrated) return;
+    try {
+      const payload: SavedWorkspaceState = {
+        mode,
+        topicId,
+        customTopic,
+        showGuide,
+        draft,
+        initialDraft,
+        confidence,
+        postConfidence,
+        flags,
+        hasScanned,
+        activeRung,
+        highestRungUsed,
+        activeCompass,
+        showL3Card,
+        finished,
+        completedSessions,
+        chatMessages,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    hydrated,
+    mode,
+    topicId,
+    customTopic,
+    showGuide,
+    draft,
+    initialDraft,
+    confidence,
+    postConfidence,
+    flags,
+    hasScanned,
+    activeRung,
+    highestRungUsed,
+    activeCompass,
+    showL3Card,
+    finished,
+    completedSessions,
+    chatMessages,
+  ]);
+
   const currentTopic = TOPICS.find((t) => t.id === topicId) ?? null;
   const activePrompt =
     topicId === "custom"
-      ? customTopic.trim() || "Type any debate question or argument topic below."
+      ? customTopic.trim() || "Write your own argument on any topic."
       : currentTopic?.prompt ?? "";
 
   const wordCount = draft.trim().split(/\s+/).filter(Boolean).length;
-  const wordsRemaining = Math.max(0, 12 - wordCount);
-  const step1Done = wordCount >= 12 && confidence !== null;
-  const canScan = step1Done && !scanning;
+  const wordsRemaining = Math.max(0, MIN_WORDS - wordCount);
+  const canScan = wordCount >= MIN_WORDS && confidence !== null && !scanning;
+  const step1Done = wordCount >= MIN_WORDS && confidence !== null;
+  const activeStep: 1 | 2 | 3 = !step1Done ? 1 : !hasScanned ? 2 : 3;
 
-  const activeStep: 1 | 2 | 3 = finished
-    ? 3
-    : hasScanned
-      ? 3
-      : step1Done
-        ? 2
-        : 1;
-
-  function resetWorkspace(nextTopicId: string) {
-    setTopicId(nextTopicId);
+  function resetWorkspace(nextTopicId?: string) {
+    if (nextTopicId) setTopicId(nextTopicId);
     setDraft("");
+    setInitialDraft("");
     setConfidence(null);
+    setPostConfidence(null);
     setFlags([]);
     setSelectedFlagId(null);
     setScanError("");
@@ -223,6 +380,7 @@ export default function MuteMindApp() {
     setActiveCompass(null);
     setShowL3Card(false);
     setFinished(false);
+    setCopied(false);
     setChatMessages([]);
     setChatInput("");
     setChatError("");
@@ -239,12 +397,17 @@ export default function MuteMindApp() {
         body: JSON.stringify({ topic: activePrompt, draft }),
       });
       const data = (await res.json()) as {
-        flags?: Omit<Level1Flag, "status">[];
+        flags?: Omit<Level1Flag, "status" | "dismissReason">[];
         error?: string;
       };
       if (!res.ok || data.error) {
-        setScanError(data.error ?? "Could not scan your draft.");
+        setScanError(
+          data.error ?? "Could not scan right now. Please try again."
+        );
         return;
+      }
+      if (!initialDraft) {
+        setInitialDraft(draft);
       }
       const nextFlags: Level1Flag[] = (data.flags ?? []).map((f) => ({
         ...f,
@@ -254,14 +417,17 @@ export default function MuteMindApp() {
       setSelectedFlagId(nextFlags[0]?.id ?? null);
       setHasScanned(true);
       setActiveRung(1);
+
       setTimeout(() => {
         resultsRef.current?.scrollIntoView({
           behavior: "smooth",
-          block: "start",
+          block: "nearest",
         });
       }, 120);
     } catch {
-      setScanError("Network error while scanning. Please try again.");
+      setScanError(
+        "Network hiccup while scanning. Your text is saved — please tap again."
+      );
     } finally {
       setScanning(false);
     }
@@ -269,14 +435,30 @@ export default function MuteMindApp() {
 
   function updateFlagStatus(id: string, status: "accepted" | "dismissed") {
     setFlags((prev) =>
-      prev.map((f) => (f.id === id ? { ...f, status } : f))
+      prev.map((f) =>
+        f.id === id
+          ? {
+              ...f,
+              status,
+              dismissReason:
+                status === "accepted" ? undefined : f.dismissReason,
+            }
+          : f
+      )
     );
   }
 
-  function openCompass(compass: CompassType) {
-    setActiveCompass(compass);
-    setActiveRung(2);
-    setShowL3Card(false);
+  function updateDismissReason(id: string, reason: DismissReason) {
+    setFlags((prev) =>
+      prev.map((f) =>
+        f.id === id ? { ...f, status: "dismissed", dismissReason: reason } : f
+      )
+    );
+  }
+
+  function openCompass(key: CompassType) {
+    setActiveCompass(key);
+    setActiveRung((prev) => (prev < 2 ? 2 : prev));
     setHighestRungUsed((prev) => (prev < 2 ? 2 : prev));
   }
 
@@ -287,6 +469,9 @@ export default function MuteMindApp() {
   }
 
   function handleFinish() {
+    if (postConfidence === null && confidence !== null) {
+      setPostConfidence(confidence);
+    }
     setFinished(true);
     setCompletedSessions((prev) => prev + 1);
   }
@@ -297,7 +482,7 @@ export default function MuteMindApp() {
       setCopied(true);
       setTimeout(() => setCopied(false), 1800);
     } catch {
-      // ignore clipboard errors
+      // Clipboard fallback ignored
     }
   }
 
@@ -329,7 +514,7 @@ export default function MuteMindApp() {
         { role: "assistant", content: data.reply ?? "" },
       ]);
     } catch {
-      setChatError("Network error while contacting Chat AI.");
+      setChatError("Network error while contacting Chat AI. Please try again.");
     } finally {
       setChatLoading(false);
     }
@@ -342,6 +527,8 @@ export default function MuteMindApp() {
 
   const acceptedCount = flags.filter((f) => f.status === "accepted").length;
   const dismissedCount = flags.filter((f) => f.status === "dismissed").length;
+  const didRevise =
+    Boolean(initialDraft.trim()) && draft.trim() !== initialDraft.trim();
 
   let nextActionHint = "";
   if (wordsRemaining > 0 && confidence === null) {
@@ -354,7 +541,7 @@ export default function MuteMindApp() {
     nextActionHint = "Ready! Click Check My Thinking to scan your paragraph.";
   } else {
     nextActionHint =
-      "Edit your paragraph anytime, re-scan, or click Finish Session.";
+      "Edit your paragraph anytime, re-scan, or pick final confidence and click Finish Session.";
   }
 
   return (
@@ -371,7 +558,7 @@ export default function MuteMindApp() {
                 MuteMind
               </h1>
               <p className="text-xs text-slate-500">
-                Silent AI that helps you think—without writing for you.
+                AI that challenges your thinking without replacing it.
               </p>
             </div>
           </div>
@@ -440,19 +627,19 @@ export default function MuteMindApp() {
                 {
                   num: 1 as const,
                   title: "Write Your Own View",
-                  desc: "Read the topic below, type 3–5 sentences (or click Load sample draft), and pick confidence 1–5.",
+                  desc: "Read the topic below, type 2–4 short sentences (20+ words, or click Load sample draft), and pick confidence 1–5.",
                   done: step1Done,
                 },
                 {
                   num: 2 as const,
                   title: "Click Check My Thinking",
-                  desc: "AI stays silent and puts clickable colored flags on your own sentences so you spot gaps.",
+                  desc: "AI stays silent and puts clickable flags on your own sentences explaining why a gap may exist.",
                   done: hasScanned,
                 },
                 {
                   num: 3 as const,
-                  title: "Review, Improve & Finish",
-                  desc: "Keep/Dismiss flags, tap optional Clues or Fact Cards if stuck, edit your draft, then hit Finish.",
+                  title: "Review, Challenge & Finish",
+                  desc: "Keep or Dismiss flags (even challenge the AI), tap optional Clues or Fact Cards if stuck, edit, and finish.",
                   done: finished,
                 },
               ].map((s) => {
@@ -641,7 +828,7 @@ export default function MuteMindApp() {
             </form>
           </section>
         ) : finished ? (
-          /* QUIET FINISH / INDEPENDENCE TRACE */
+          /* QUIET FINISH / COGNITIVE REFLECTION RECORD */
           <section className="mx-auto max-w-2xl space-y-5 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -654,7 +841,7 @@ export default function MuteMindApp() {
                 </h2>
                 <p className="text-xs text-slate-500">
                   No scores, no rankings, no follow-up chat loops. Just a calm
-                  record of your own work.
+                  record of your own thinking and revisions.
                 </p>
               </div>
               <button
@@ -671,11 +858,26 @@ export default function MuteMindApp() {
               {draft}
             </div>
 
+            {didRevise && (
+              <div className="rounded-lg border border-sky-200 bg-sky-50/60 p-3.5 text-xs">
+                <p className="font-semibold text-sky-950">
+                  Your Self-Revision Record (AI wrote 0 words)
+                </p>
+                <p className="mt-1.5 text-[11px] font-medium text-slate-500">
+                  First draft before flags:
+                </p>
+                <p className="mt-0.5 italic text-slate-600">{initialDraft}</p>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-lg border border-slate-200 p-3">
                 <p className="text-[11px] text-slate-500">Authorship</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-900">
                   100% Yours
+                </p>
+                <p className="text-[10px] text-slate-500">
+                  {didRevise ? "Revised after flags" : "Original draft kept"}
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
@@ -685,9 +887,9 @@ export default function MuteMindApp() {
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
-                <p className="text-[11px] text-slate-500">Initial Confidence</p>
+                <p className="text-[11px] text-slate-500">Confidence Shift</p>
                 <p className="mt-0.5 text-sm font-semibold text-slate-900">
-                  {confidence ?? "-"} / 5
+                  {confidence ?? "-"} → {postConfidence ?? confidence ?? "-"} / 5
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 p-3">
@@ -731,47 +933,58 @@ export default function MuteMindApp() {
                     Step 1: Write Your Own Argument First
                   </h2>
                   <p className="text-xs text-slate-500">
-                    Type 3–5 sentences in your own words. Want to test quickly?
-                    Use the sample button.
+                    Type 2–4 short sentences (at least {MIN_WORDS} words). Your
+                    draft auto-saves if you refresh.
                   </p>
                 </div>
-                {topicId !== "custom" && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setDraft(SAMPLE_DRAFTS[topicId] ?? "");
-                      setConfidence(3);
-                    }}
-                    className="rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100"
-                  >
-                    Load sample draft
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {draft.trim().length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => resetWorkspace()}
+                      className="rounded-md border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                  )}
+                  {topicId !== "custom" && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDraft(SAMPLE_DRAFTS[topicId] ?? "");
+                        setConfidence(3);
+                      }}
+                      className="rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-medium text-sky-900 hover:bg-sky-100"
+                    >
+                      Load sample draft
+                    </button>
+                  )}
+                </div>
               </div>
 
               <textarea
                 rows={6}
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
-                placeholder="Start typing your view here... (at least 12 words, e.g., 2–4 short sentences)"
+                placeholder={`Start typing your view here... (at least ${MIN_WORDS} words, e.g., 2–4 short sentences)`}
                 className="w-full rounded-lg border border-slate-300 p-3 text-sm leading-relaxed focus:border-slate-900 focus:outline-none"
               />
 
               {/* Confidence Calibration Gate */}
               <div
                 className={`flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-3 transition ${
-                  wordCount >= 12 && confidence === null
+                  wordCount >= MIN_WORDS && confidence === null
                     ? "border-amber-300 bg-amber-50/70"
                     : "border-slate-200 bg-slate-50"
                 }`}
               >
                 <div>
                   <p className="text-xs font-semibold text-slate-800">
-                    How confident are you in your answer right now?
+                    Initial confidence BEFORE checking flags (1–5)
                   </p>
                   <p className="text-[11px] text-slate-500">
-                    1 = Just guessing · 5 = Very sure ({wordCount} words
-                    written)
+                    1 = Just guessing · 5 = Very sure ({wordCount} / {MIN_WORDS}
+                    + words)
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5">
@@ -791,6 +1004,36 @@ export default function MuteMindApp() {
                   ))}
                 </div>
               </div>
+
+              {hasScanned && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3.5 py-2.5">
+                  <div>
+                    <p className="text-xs font-semibold text-slate-800">
+                      Final confidence AFTER reviewing flags (1–5)
+                    </p>
+                    <p className="text-[11px] text-slate-500">
+                      Update after revising your draft (recorded on your exit
+                      trace)
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {[1, 2, 3, 4, 5].map((num) => (
+                      <button
+                        key={num}
+                        type="button"
+                        onClick={() => setPostConfidence(num)}
+                        className={`h-8 w-8 rounded-full text-xs font-semibold transition ${
+                          postConfidence === num
+                            ? "bg-emerald-700 text-white"
+                            : "border border-slate-300 bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {num}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {scanError && (
                 <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
@@ -816,7 +1059,7 @@ export default function MuteMindApp() {
                         : "Step 2: Check My Thinking"}
                   </button>
 
-                  {wordCount >= 12 && (
+                  {wordCount >= MIN_WORDS && (
                     <button
                       type="button"
                       onClick={handleFinish}
@@ -846,12 +1089,25 @@ export default function MuteMindApp() {
                   className="space-y-3 border-t border-slate-200 pt-4"
                 >
                   <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
-                    <span className="font-semibold">
-                      Scan complete ({flags.length} flag
-                      {flags.length === 1 ? "" : "s"} found):
-                    </span>{" "}
-                    Click any highlight below or review the cards in the Help
-                    Ladder, then edit your paragraph above.
+                    {flags.length === 0 ? (
+                      <>
+                        <span className="font-semibold">
+                          No structural gaps flagged:
+                        </span>{" "}
+                        Your draft already covers a clear stance and reasoning.
+                        You can still test Level 2 clues or click Finish
+                        Session.
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-semibold">
+                          Scan complete ({flags.length} flag
+                          {flags.length === 1 ? "" : "s"} found):
+                        </span>{" "}
+                        Click any underlined highlight below or review the cards
+                        in the Help Ladder, then edit your paragraph above.
+                      </>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2">
@@ -864,7 +1120,7 @@ export default function MuteMindApp() {
                           key={ft}
                           className={`rounded border px-2 py-0.5 ${FLAG_META[ft].badge}`}
                         >
-                          {FLAG_META[ft].label}
+                          {FLAG_META[ft].symbol} {FLAG_META[ft].label}
                         </span>
                       ))}
                     </div>
@@ -889,7 +1145,8 @@ export default function MuteMindApp() {
                     Step 3: Quiet Help Ladder
                   </h2>
                   <p className="text-xs text-slate-500">
-                    You choose how much help you want. Try staying on Level 1.
+                    You choose how much help you want. AI can be wrong—override
+                    freely.
                   </p>
                 </div>
                 <span className="rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
@@ -948,9 +1205,10 @@ export default function MuteMindApp() {
                     </div>
 
                     {flags.length === 0 ? (
-                      <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
-                        No structural flags triggered on this draft. Try Level 2
-                        clues below or click Finish Session.
+                      <p className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3 text-xs text-emerald-900">
+                        No significant gaps detected on this draft. Try Level 2
+                        clues below to stress-test your point, or click Finish
+                        Session.
                       </p>
                     ) : (
                       <div className="space-y-2">
@@ -963,7 +1221,7 @@ export default function MuteMindApp() {
                               onClick={() => setSelectedFlagId(flag.id)}
                               className={`cursor-pointer rounded-lg border p-3 transition ${
                                 flag.status === "dismissed"
-                                  ? "border-slate-200 bg-slate-50 opacity-55"
+                                  ? "border-slate-200 bg-slate-50 opacity-75"
                                   : meta.border
                               } ${isSelected ? "ring-1 ring-slate-900" : ""}`}
                             >
@@ -971,7 +1229,7 @@ export default function MuteMindApp() {
                                 <span
                                   className={`rounded border px-2 py-0.5 text-[11px] font-medium ${meta.badge}`}
                                 >
-                                  {meta.label}
+                                  {meta.symbol} {meta.label}
                                 </span>
                                 <div className="flex items-center gap-1">
                                   <button
@@ -1012,6 +1270,35 @@ export default function MuteMindApp() {
                               <p className="mt-1 text-xs font-medium text-slate-900">
                                 {flag.note}
                               </p>
+
+                              {flag.status === "dismissed" && (
+                                <div
+                                  className="mt-2 border-t border-slate-200 pt-2"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <p className="mb-1 text-[10px] font-medium text-slate-500">
+                                    AI can be wrong — why dismiss? (optional)
+                                  </p>
+                                  <div className="flex flex-wrap gap-1">
+                                    {DISMISS_REASONS.map((r) => (
+                                      <button
+                                        key={r.key}
+                                        type="button"
+                                        onClick={() =>
+                                          updateDismissReason(flag.id, r.key)
+                                        }
+                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-medium transition ${
+                                          flag.dismissReason === r.key
+                                            ? "border-slate-900 bg-slate-900 text-white"
+                                            : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
+                                        }`}
+                                      >
+                                        {r.label}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </div>
+                              )}
                             </div>
                           );
                         })}

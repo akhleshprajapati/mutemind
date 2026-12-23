@@ -1,13 +1,9 @@
 import { NextResponse } from "next/server";
+import { callGeminiWithFallback } from "@/lib/gemini";
 
 interface ChatMessage {
   role: "user" | "assistant";
   content: string;
-}
-
-interface GeminiPart {
-  text?: string;
-  thought?: boolean;
 }
 
 export async function POST(req: Request) {
@@ -32,53 +28,23 @@ export async function POST(req: Request) {
     }
 
     const geminiContents = messages.map((m) => ({
-      role: m.role === "assistant" ? "model" : "user",
+      role: (m.role === "assistant" ? "model" : "user") as "user" | "model",
       parts: [{ text: m.content }],
     }));
 
-    const geminiRes = await fetch(
-      "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "x-goog-api-key": apiKey,
-        },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: `You are a standard helpful conversational AI assistant. The user is working on this topic: "${topic}". Answer directly and helpfully as a typical AI chatbot would (keep responses concise, around 100-150 words).`,
-              },
-            ],
-          },
-          contents: geminiContents,
-          generationConfig: { temperature: 0.7 },
-        }),
-      }
-    );
+    const { text, modelUsed } = await callGeminiWithFallback({
+      apiKey,
+      systemPrompt: `You are a standard helpful conversational AI assistant. The user is working on this topic: "${topic}". Answer directly and helpfully as a typical AI chatbot would (keep responses concise, around 100-150 words).`,
+      contents: geminiContents,
+      temperature: 0.7,
+    });
 
-    if (!geminiRes.ok) {
-      const errText = await geminiRes.text();
-      return NextResponse.json(
-        { error: `Gemini API error (${geminiRes.status})`, details: errText },
-        { status: geminiRes.status }
-      );
-    }
-
-    const data = (await geminiRes.json()) as {
-      candidates?: { content?: { parts?: GeminiPart[] } }[];
-    };
-    const parts = data.candidates?.[0]?.content?.parts ?? [];
-    const answerPart = [...parts]
-      .reverse()
-      .find((p) => !p.thought && typeof p.text === "string");
-    const reply =
-      answerPart?.text?.trim() ?? "Sorry, I could not generate a reply.";
-
-    return NextResponse.json({ reply });
+    return NextResponse.json({ reply: text, modelUsed });
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Unknown error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    const message =
+      err instanceof Error
+        ? err.message
+        : "AI servers are briefly busy. Please try again in a few seconds.";
+    return NextResponse.json({ error: message }, { status: 503 });
   }
 }
