@@ -2,18 +2,18 @@ import { Topic } from "./schema";
 
 export const TRANSFER_QUESTION = {
   id: "transfer_internships",
-  title: "Final Check (No AI Help)",
+  title: "Quick Solo Check (No AI)",
   prompt:
-    "Should colleges use AI software to automatically reject internship applications before a human ever reads them? Take a clear side and name one risk.",
+    "Should colleges use AI software to automatically reject internship applications before a human reads them? Write 2–4 sentences: take a side and name one risk.",
 };
 
 export const STRESS_TEST_PROMPTS: Record<string, string> = {
   attendance:
-    "Pushback: If a first-year student skips 60% of live classes relying on AI summaries and falls behind before midterms, why shouldn't colleges keep minimum attendance?",
+    "Pushback: If a first-year student skips 60% of classes relying on AI notes and falls behind before midterms, why shouldn't colleges keep minimum attendance?",
   ai_projects:
-    "Pushback: If one teammate pastes AI work nobody in the group actually understands, how would your rule keep grading fair without banning useful skills?",
+    "Pushback: If one teammate pastes AI work nobody in the group understands, how would your rule keep grading fair without banning useful skills?",
   custom:
-    "Pushback: What is the single strongest objection a skeptical professor or reviewer would raise against your conclusion?",
+    "Pushback: What is the strongest objection a skeptical professor would raise against your conclusion?",
 };
 
 export const TOPICS: Topic[] = [
@@ -21,7 +21,7 @@ export const TOPICS: Topic[] = [
     id: "attendance",
     label: "Dilemma 1: AI Note-Takers & Attendance",
     prompt:
-      "If an AI app can record and summarize every lecture accurately, should colleges stop making attendance mandatory? On one hand, students save commute time, can learn at their own pace, and don't miss anything if they get sick. On the other hand, skipping class makes it easy to fall behind, stops real discussions, and weakens friendships with classmates and professors. Take a clear side in a short paragraph. Mention one good point from the other side and explain where you would draw the line.",
+      "If AI can record and summarize every lecture accurately, should colleges stop making attendance mandatory? Write 3–5 sentences taking a clear side, mentioning one point from the other side, and stating where you would draw the line.",
     cards: [
       {
         id: "att-facts",
@@ -77,7 +77,7 @@ export const TOPICS: Topic[] = [
     id: "ai_projects",
     label: "Dilemma 2: AI in Group Projects",
     prompt:
-      "Should colleges ban students from using AI tools on group projects and take-home assignments? On one hand, banning AI makes sure everyone actually learns the basics and keeps grading fair for students who do the work themselves. On the other hand, real jobs expect you to know how to use AI well, and bans are hard to enforce fairly anyway. Take a clear side in a short paragraph. Mention one good point from the other side and explain where you would draw the line.",
+      "Should colleges ban AI tools on group projects and take-home assignments? Write 3–5 sentences taking a clear side, mentioning one point from the other side, and stating where you would draw the line.",
     cards: [
       {
         id: "proj-facts",

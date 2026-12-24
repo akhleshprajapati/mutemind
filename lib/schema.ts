@@ -1,17 +1,17 @@
-export type FlagType = "backed" | "needs_proof" | "conflict" | "repeated";
+export type FlagType =
+  | "missing_evidence"
+  | "hidden_assumption"
+  | "other_side_ignored";
 
-export type DismissReason =
-  | "valid_point"
-  | "ai_misread"
-  | "not_relevant";
+export type FlagStatus = "open" | "fixed" | "disagreed";
 
 export interface Level1Flag {
   id: string;
-  quote: string;          // Exact substring from the user's own draft
+  quote: string;          // Exact verbatim substring from the student's draft
   type: FlagType;
-  note: string;           // Max 16 words, diagnostic question/cue (zero prose)
-  status: "pending" | "accepted" | "dismissed";
-  dismissReason?: DismissReason;
+  note: string;           // Max 12 words, humble diagnostic cue (zero prose)
+  status: FlagStatus;
+  disagreeReason?: string; // 1-line student pushback when status === "disagreed"
 }
 
 export type CompassType =
@@ -40,6 +40,6 @@ export interface Topic {
 }
 
 export interface ScanResponse {
-  flags: Omit<Level1Flag, "status" | "dismissReason">[];
+  flags: Omit<Level1Flag, "status" | "disagreeReason">[];
   modelUsed?: string;
 }
