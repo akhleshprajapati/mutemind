@@ -17,6 +17,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { FlagType, Level1Flag, Level3Card, Topic } from "@/lib/schema";
+import { cleanUserDraft, detectDraftLeak, wordDiffCount } from "@/lib/draftClean";
 
 export interface MuteMindSnapshot {
   firstDraft: string;
@@ -358,14 +359,24 @@ export default function MuteMindWorkspace({
 
   async function handleScan() {
     setError(null);
-    if (wordCount < 15) {
-      setError("Write 3–5 short sentences (at least 15 words) first.");
+    const leakMsg = detectDraftLeak(draft, topic.prompt);
+    if (leakMsg) {
+      setError(leakMsg);
       return;
+    }
+
+    const cleanedDraft = cleanUserDraft(draft, topic.prompt);
+    if (countWords(cleanedDraft) < 15) {
+      setError("Write 3–5 short sentences (at least 15 words) in your own words first.");
+      return;
+    }
+    if (cleanedDraft !== draft.trim()) {
+      setDraft(cleanedDraft);
     }
 
     // Snapshot firstDraft on the very first scan
     if (!firstDraft) {
-      setFirstDraft(draft.trim());
+      setFirstDraft(cleanedDraft);
     } else if (flags.length > 0) {
       // Carry forward completed actions before replacing current flags
       const fCount = flags.filter((f) => f.status === "fixed").length;
@@ -384,7 +395,7 @@ export default function MuteMindWorkspace({
       const res = await fetch("/api/scan", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ topic: topic.prompt, draft }),
+        body: JSON.stringify({ topic: topic.prompt, draft: cleanedDraft }),
       });
 
       const data = await res.json();
@@ -430,6 +441,14 @@ export default function MuteMindWorkspace({
     if (!selectedFlag) return;
     const trimmedFix = fixInput.trim();
     if (!trimmedFix) return;
+    if (
+      wordDiffCount(selectedFlag.quote, trimmedFix) < 2 &&
+      Math.abs(trimmedFix.length - selectedFlag.quote.length) < 6
+    ) {
+      setError("Make a real wording edit (not just a 1-letter tweak) to mark this fixed.");
+      return;
+    }
+    setError(null);
 
     const lowerDraft = draft.toLowerCase();
     const idx = lowerDraft.indexOf(selectedFlag.quote.toLowerCase());
@@ -454,8 +473,8 @@ export default function MuteMindWorkspace({
   function handleApplyDisagree() {
     if (!selectedFlag) return;
     const reason = disagreeInput.trim();
-    if (reason.length < 3) {
-      setError("Add a short 1-line reason for why you disagree.");
+    if (reason.length < 10) {
+      setError("Write a short real reason (at least 10 characters) for why you disagree.");
       return;
     }
     setError(null);
@@ -640,7 +659,7 @@ export default function MuteMindWorkspace({
                       } bg-emerald-50 text-emerald-950 underline decoration-emerald-500 decoration-2 underline-offset-4`}
                     >
                       {seg.text}
-                      <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 py-0.5 align-middle text-[10px] font-bold text-white">
+                      <span className="ml-1 inline-flex select-none items-center gap-0.5 rounded-full bg-emerald-600 px-1.5 py-0.5 align-middle text-[10px] font-bold text-white">
                         <Check className="h-2.5 w-2.5" />
                         Fixed
                       </span>
@@ -659,7 +678,7 @@ export default function MuteMindWorkspace({
                       } bg-slate-100 text-slate-800 underline decoration-slate-400 decoration-dashed decoration-2 underline-offset-4`}
                     >
                       {seg.text}
-                      <span className="ml-1 inline-flex items-center gap-0.5 rounded-full bg-slate-700 px-1.5 py-0.5 align-middle text-[10px] font-bold text-white">
+                      <span className="ml-1 inline-flex select-none items-center gap-0.5 rounded-full bg-slate-700 px-1.5 py-0.5 align-middle text-[10px] font-bold text-white">
                         Disagreed
                       </span>
                     </button>
@@ -677,7 +696,7 @@ export default function MuteMindWorkspace({
                   >
                     {seg.text}
                     <span
-                      className={`ml-1 inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 align-middle text-[10px] font-bold ${meta.chipClass}`}
+                      className={`ml-1 inline-flex select-none items-center gap-0.5 rounded-full border px-1.5 py-0.5 align-middle text-[10px] font-bold ${meta.chipClass}`}
                     >
                       <Icon className="h-2.5 w-2.5" />
                       {meta.shortTag}

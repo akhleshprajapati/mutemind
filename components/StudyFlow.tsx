@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { TOPICS, TRANSFER_QUESTION } from "@/lib/topics";
+import { cleanUserDraft, detectDraftLeak, hasMeaningfulEdit } from "@/lib/draftClean";
 import MuteMindWorkspace, { MuteMindSnapshot } from "./MuteMindWorkspace";
 import ThinkingTraceCard from "./ThinkingTraceCard";
 
@@ -408,21 +409,48 @@ export default function StudyFlow() {
     setChatFinalDraft(val);
   }
 
+  const assistantReplies = chatMessages
+    .filter((m) => m.role === "assistant")
+    .map((m) => m.content);
+
+  const chatCleanFinal = cleanUserDraft(chatFinalDraft, chatTopic.prompt);
+  const mmCleanFirst = cleanUserDraft(
+    mmSnap.firstDraft || mmSnap.finalDraft,
+    mmTopic.prompt
+  );
+  const mmCleanFinal = cleanUserDraft(mmSnap.finalDraft, mmTopic.prompt);
+  const transferClean = cleanUserDraft(transferAnswer, TRANSFER_QUESTION.prompt);
+
   function handleChatDraftBlur() {
-    if (!chatFirstDraft && countWords(chatFinalDraft) >= 15) {
-      setChatFirstDraft(chatFinalDraft.trim());
+    const leak = detectDraftLeak(chatFinalDraft, chatTopic.prompt, assistantReplies);
+    if (!chatFirstDraft && countWords(chatCleanFinal) >= 15 && !leak) {
+      setChatFirstDraft(chatCleanFinal);
     }
   }
 
   const chatTurns = chatMessages.filter((m) => m.role === "user").length;
-  const chatWords = countWords(chatFinalDraft);
-  const mmWords = countWords(mmSnap.finalDraft);
-  const transferWords = countWords(transferAnswer);
+  const chatWords = countWords(chatCleanFinal);
+  const mmWords = countWords(mmCleanFinal);
+  const transferWords = countWords(transferClean);
+
+  const chatLeak =
+    countWords(chatFinalDraft) >= 8
+      ? detectDraftLeak(chatFinalDraft, chatTopic.prompt, assistantReplies)
+      : null;
+  const mmLeak =
+    countWords(mmSnap.finalDraft) >= 8
+      ? detectDraftLeak(mmSnap.finalDraft, mmTopic.prompt)
+      : null;
+  const transferLeak =
+    countWords(transferAnswer) >= 8
+      ? detectDraftLeak(transferAnswer, TRANSFER_QUESTION.prompt)
+      : null;
 
   const chatMissing: string[] = [];
   if (!chatRatings.confBefore) chatMissing.push("pre-confidence");
   if (chatTurns < 1) chatMissing.push("at least 1 message to Chat AI");
   if (chatWords < 15) chatMissing.push("3–5 sentence answer (15+ words)");
+  if (chatLeak) chatMissing.push("your own wording (remove pasted prompt/AI text)");
   if (!chatRatings.confAfter || !chatRatings.autonomy || !chatRatings.effort) {
     chatMissing.push("all 3 quick ratings below");
   }
@@ -432,6 +460,7 @@ export default function StudyFlow() {
   if (!mmRatings.confBefore) mmMissing.push("pre-confidence");
   if (mmSnap.scans < 1) mmMissing.push("click Check My Draft");
   if (mmWords < 15) mmMissing.push("3–5 sentence draft (15+ words)");
+  if (mmLeak) mmMissing.push("your own wording (remove pasted prompt/AI text)");
   if (!mmRatings.confAfter || !mmRatings.autonomy || !mmRatings.effort) {
     mmMissing.push("all 3 quick ratings below");
   }
@@ -439,6 +468,7 @@ export default function StudyFlow() {
 
   const transferMissing: string[] = [];
   if (transferWords < 10) transferMissing.push("a 2–4 sentence answer (10+ words)");
+  if (transferLeak) transferMissing.push("your own wording (remove pasted prompt/AI text)");
   if (!transferConf) transferMissing.push("confidence rating");
   if (!preferredTool) transferMissing.push("which AI helped you think better");
   if (!ownershipTool) transferMissing.push("which answer felt more yours");
@@ -451,7 +481,7 @@ export default function StudyFlow() {
     );
     if (activeTaskMode === "chat") {
       setChatSec(elapsed);
-      if (!chatFirstDraft) setChatFirstDraft(chatFinalDraft.trim());
+      if (!chatFirstDraft) setChatFirstDraft(chatCleanFinal);
     } else if (activeTaskMode === "mutemind") {
       setMmSec(elapsed);
     }
@@ -472,24 +502,37 @@ export default function StudyFlow() {
       Math.round((now - stageStartRef.current) / 1000)
     );
     const totalSec = Math.max(1, Math.round((now - startedAt) / 1000));
-    const effectiveChatFirst = (chatFirstDraft || chatFinalDraft).trim();
-    const chatRevised =
-      effectiveChatFirst.length > 0 &&
-      effectiveChatFirst !== chatFinalDraft.trim();
+    const effectiveChatFirst = cleanUserDraft(
+      chatFirstDraft || chatCleanFinal,
+      chatTopic.prompt
+    );
+    const chatRevised = hasMeaningfulEdit(effectiveChatFirst, chatCleanFinal);
+    const mmRealRevision = hasMeaningfulEdit(mmCleanFirst, mmCleanFinal);
 
-    const engagedWithMarks =
-      mmSnap.marksFixed + mmSnap.marksDisagreed > 0 ||
-      mmSnap.marksTotal === 0 ||
-      mmSnap.revised;
+    const hasSubstantiveDisagree =
+      mmSnap.marksDisagreed >= 1 &&
+      mmSnap.disagreeReasons.some(
+        (r) => r.replace(/^\[[^\]]+\]\s*/, "").trim().length >= 10
+      );
+    const hasRealMmEffort =
+      mmRealRevision ||
+      (mmSnap.marksFixed >= 1 && mmSnap.revised) ||
+      hasSubstantiveDisagree ||
+      (mmSnap.marksTotal === 0 && mmWords >= 35);
 
     const isValid =
-      totalSec >= 120 &&
-      chatWords >= 15 &&
-      mmWords >= 15 &&
-      transferWords >= 10 &&
+      totalSec >= 180 &&
+      chatSec >= 30 &&
+      mmSec >= 30 &&
+      chatWords >= 20 &&
+      mmWords >= 20 &&
+      transferWords >= 12 &&
       chatTurns >= 1 &&
       mmSnap.scans >= 1 &&
-      engagedWithMarks;
+      hasRealMmEffort &&
+      !chatLeak &&
+      !mmLeak &&
+      !transferLeak;
 
     const allModels = Array.from(
       new Set([...chatModels, ...mmSnap.modelsUsed])
@@ -505,7 +548,7 @@ export default function StudyFlow() {
 
       chat_dilemma: chatTopic.id,
       chat_first_draft: effectiveChatFirst,
-      chat_final_draft: chatFinalDraft.trim(),
+      chat_final_draft: chatCleanFinal,
       chat_words: chatWords,
       chat_revised: chatRevised ? "YES" : "NO",
       chat_turns: chatTurns,
@@ -516,10 +559,10 @@ export default function StudyFlow() {
       chat_effort: chatRatings.effort,
 
       mm_dilemma: mmTopic.id,
-      mm_first_draft: (mmSnap.firstDraft || mmSnap.finalDraft).trim(),
-      mm_final_draft: mmSnap.finalDraft.trim(),
+      mm_first_draft: mmCleanFirst,
+      mm_final_draft: mmCleanFinal,
       mm_words: mmWords,
-      mm_revised: mmSnap.revised ? "YES" : "NO",
+      mm_revised: mmRealRevision ? "YES" : "NO",
       mm_scans: mmSnap.scans,
       mm_sec: mmSec,
       mm_marks_total: mmSnap.marksTotal,
@@ -535,7 +578,7 @@ export default function StudyFlow() {
       mm_autonomy: mmRatings.autonomy,
       mm_effort: mmRatings.effort,
 
-      transfer_answer: transferAnswer.trim(),
+      transfer_answer: transferClean,
       transfer_words: transferWords,
       transfer_sec: transferSec,
       transfer_conf: transferConf,
@@ -698,7 +741,7 @@ export default function StudyFlow() {
                     {chatTopic.label}
                   </span>
                 </div>
-                <p className="mt-3 text-sm leading-relaxed text-slate-800">
+                <p className="mt-3 select-none text-sm leading-relaxed text-slate-800">
                   {chatTopic.prompt}
                 </p>
 
@@ -734,7 +777,7 @@ export default function StudyFlow() {
                         className={`rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
                           m.role === "user"
                             ? "ml-6 bg-slate-900 text-white"
-                            : "mr-6 border border-slate-200 bg-white text-slate-800"
+                            : "mr-6 select-none border border-slate-200 bg-white text-slate-800"
                         }`}
                       >
                         {m.content}
@@ -793,9 +836,14 @@ export default function StudyFlow() {
                   onChange={(e) => handleChatDraftChange(e.target.value)}
                   onBlur={handleChatDraftBlur}
                   rows={4}
-                  placeholder="Write your final 3–5 sentence answer here..."
+                  placeholder="Write your own 3–5 sentence final answer here (don't paste AI text)..."
                   className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-sm leading-relaxed text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
+                {chatLeak && (
+                  <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                    {chatLeak}
+                  </p>
+                )}
               </div>
 
               {/* Symmetric Post-Task Checks */}
@@ -865,7 +913,7 @@ export default function StudyFlow() {
                     {mmTopic.label}
                   </span>
                 </div>
-                <p className="mt-3 text-sm leading-relaxed text-slate-800">
+                <p className="mt-3 select-none text-sm leading-relaxed text-slate-800">
                   {mmTopic.prompt}
                 </p>
 
@@ -976,6 +1024,11 @@ export default function StudyFlow() {
                   placeholder="Write 2–4 sentences taking a clear side and naming one risk..."
                   className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-sm leading-relaxed text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
+                {transferLeak && (
+                  <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                    {transferLeak}
+                  </p>
+                )}
               </div>
 
               <div className="mt-4">
@@ -1150,8 +1203,8 @@ export default function StudyFlow() {
             {/* Screen 3: Participant's Own Thinking Trace */}
             <ThinkingTraceCard
               dilemmaLabel={mmTopic.label}
-              firstDraft={mmSnap.firstDraft}
-              finalDraft={mmSnap.finalDraft}
+              firstDraft={mmCleanFirst}
+              finalDraft={mmCleanFinal}
               marksFixed={mmSnap.marksFixed}
               marksDisagreed={mmSnap.marksDisagreed}
               marksOpen={mmSnap.marksOpen}
