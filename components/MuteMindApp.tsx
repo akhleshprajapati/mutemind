@@ -2,11 +2,25 @@
 
 import React, { useMemo, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, Layers, Lock, PenLine } from "lucide-react";
+import {
+  ArrowRight,
+  Bot,
+  Layers,
+  Loader2,
+  Lock,
+  PenLine,
+  Send,
+  Sparkles,
+} from "lucide-react";
 import { Topic } from "@/lib/schema";
 import { TOPICS } from "@/lib/topics";
 import MuteMindWorkspace, { MuteMindSnapshot } from "./MuteMindWorkspace";
 import ThinkingTraceCard from "./ThinkingTraceCard";
+
+interface ChatMsg {
+  role: "user" | "assistant";
+  content: string;
+}
 
 const EMPTY_SNAP: MuteMindSnapshot = {
   firstDraft: "",
@@ -28,6 +42,7 @@ const EMPTY_SNAP: MuteMindSnapshot = {
 };
 
 export default function MuteMindApp() {
+  const [appMode, setAppMode] = useState<"mutemind" | "chat">("mutemind");
   const [selectedId, setSelectedId] = useState<string>(TOPICS[0].id);
   const [customPrompt, setCustomPrompt] = useState("");
   const [completedFirstRound, setCompletedFirstRound] = useState(false);
@@ -37,6 +52,12 @@ export default function MuteMindApp() {
   const [snap, setSnap] = useState<MuteMindSnapshot>(EMPTY_SNAP);
   const [showTrace, setShowTrace] = useState(false);
 
+  // Normal Chat AI mode state
+  const [chatMessages, setChatMessages] = useState<ChatMsg[]>([]);
+  const [chatInput, setChatInput] = useState("");
+  const [chatLoading, setChatLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
+
   const topic: Topic = useMemo(() => {
     if (selectedId === "custom") {
       return {
@@ -44,7 +65,7 @@ export default function MuteMindApp() {
         label: "Custom Dilemma",
         prompt:
           customPrompt.trim() ||
-          "Type your own dilemma or question above, then write 3–5 sentences below.",
+          "Type your own dilemma or question above, then try MuteMind or Normal Chat AI below.",
         cards: [],
       };
     }
@@ -63,6 +84,48 @@ export default function MuteMindApp() {
     setConfAfter(null);
     setSnap(EMPTY_SNAP);
     setShowTrace(false);
+    setChatMessages([]);
+    setChatInput("");
+    setChatError(null);
+  }
+
+  async function handleSendChat(e: React.FormEvent) {
+    e.preventDefault();
+    const trimmed = chatInput.trim();
+    if (!trimmed || chatLoading) return;
+
+    setChatError(null);
+    const nextMessages: ChatMsg[] = [
+      ...chatMessages,
+      { role: "user", content: trimmed },
+    ];
+    setChatMessages(nextMessages);
+    setChatInput("");
+    setChatLoading(true);
+
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          topic: topic.prompt,
+          messages: nextMessages,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setChatError(data.error || "Normal Chat AI is busy — please try again.");
+        return;
+      }
+      setChatMessages([
+        ...nextMessages,
+        { role: "assistant", content: data.reply || "" },
+      ]);
+    } catch {
+      setChatError("Network error reaching Chat AI. Try again.");
+    } finally {
+      setChatLoading(false);
+    }
   }
 
   return (
@@ -85,61 +148,94 @@ export default function MuteMindApp() {
             href="/study"
             className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-slate-800"
           >
-            Compare vs. Chat AI
+            Join Student Study
             <ArrowRight className="h-3.5 w-3.5" />
           </Link>
         </div>
       </header>
 
       <main className="mx-auto max-w-3xl space-y-3 px-4 py-4">
-        {/* Compact Hero + Topic Switcher + Active Dilemma */}
+        {/* Compact Top Card: Mode Toggle + Dilemma Switcher + Prompt */}
         <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h1 className="text-base font-bold tracking-tight text-slate-900 sm:text-lg">
               An AI that answers in marks, not paragraphs.
             </h1>
-            <button
-              type="button"
-              onClick={() => setManualFade((v) => !v)}
-              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
-                fadeL3
-                  ? "border-amber-300 bg-amber-50 text-amber-900"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              }`}
-            >
-              <Lock className="h-3 w-3" />
-              {fadeL3 ? "L3 Faded" : "Preview L3 Fade"}
-            </button>
+
+            {/* MuteMind vs Normal Chat AI Toggle */}
+            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 text-xs font-semibold">
+              <button
+                type="button"
+                onClick={() => setAppMode("mutemind")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+                  appMode === "mutemind"
+                    ? "bg-slate-900 text-white shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Sparkles className="h-3 w-3" />
+                MuteMind
+              </button>
+              <button
+                type="button"
+                onClick={() => setAppMode("chat")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 transition ${
+                  appMode === "chat"
+                    ? "bg-blue-600 text-white shadow-sm"
+                    : "text-slate-600 hover:text-slate-900"
+                }`}
+              >
+                <Bot className="h-3 w-3" />
+                Normal Chat AI
+              </button>
+            </div>
           </div>
 
-          {/* Dilemma Pills including Custom */}
-          <div className="mt-2.5 flex flex-wrap gap-1.5">
-            {TOPICS.map((t, idx) => (
+          {/* Dilemma Pills + L3 Fade Preview */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap gap-1.5">
+              {TOPICS.map((t, idx) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => handleSelectTopic(t.id)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                    selectedId === t.id
+                      ? "bg-slate-900 text-white"
+                      : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
+                  }`}
+                >
+                  Dilemma {idx + 1}
+                </button>
+              ))}
               <button
-                key={t.id}
                 type="button"
-                onClick={() => handleSelectTopic(t.id)}
-                className={`rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                  selectedId === t.id
+                onClick={() => handleSelectTopic("custom")}
+                className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
+                  selectedId === "custom"
                     ? "bg-slate-900 text-white"
                     : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
                 }`}
               >
-                Dilemma {idx + 1}
+                <PenLine className="h-3 w-3" />
+                Custom Dilemma
               </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => handleSelectTopic("custom")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold transition ${
-                selectedId === "custom"
-                  ? "bg-slate-900 text-white"
-                  : "border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100"
-              }`}
-            >
-              <PenLine className="h-3 w-3" />
-              Custom Dilemma
-            </button>
+            </div>
+
+            {appMode === "mutemind" && (
+              <button
+                type="button"
+                onClick={() => setManualFade((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${
+                  fadeL3
+                    ? "border-amber-300 bg-amber-50 text-amber-900"
+                    : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                <Lock className="h-3 w-3" />
+                {fadeL3 ? "L3 Faded" : "Preview L3 Fade"}
+              </button>
+            )}
           </div>
 
           {selectedId === "custom" ? (
@@ -156,53 +252,19 @@ export default function MuteMindApp() {
             </p>
           )}
 
-          {/* Compact Inline Confidence Before */}
-          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
-            <span className="text-xs font-medium text-slate-600">
-              Confidence before checking (1–5):
-            </span>
-            <div className="flex gap-1">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  onClick={() => setConfBefore(n)}
-                  className={`h-7 w-7 rounded-lg text-xs font-bold transition ${
-                    confBefore === n
-                      ? "bg-slate-900 text-white"
-                      : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        {/* Screens 1 & 2: Inline Marks + Pushback */}
-        <MuteMindWorkspace
-          key={selectedId}
-          topic={topic}
-          fadeL3={fadeL3}
-          onSnapshotChange={setSnap}
-        />
-
-        {/* Compact Screen 3 Trigger */}
-        {snap.scans > 0 && (
-          <section className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium text-slate-700">
-                Confidence after (1–5):
+          {appMode === "mutemind" && (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+              <span className="text-xs font-medium text-slate-600">
+                Confidence before checking (1–5):
               </span>
               <div className="flex gap-1">
                 {[1, 2, 3, 4, 5].map((n) => (
                   <button
                     key={n}
                     type="button"
-                    onClick={() => setConfAfter(n)}
+                    onClick={() => setConfBefore(n)}
                     className={`h-7 w-7 rounded-lg text-xs font-bold transition ${
-                      confAfter === n
+                      confBefore === n
                         ? "bg-slate-900 text-white"
                         : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
                     }`}
@@ -212,35 +274,145 @@ export default function MuteMindApp() {
                 ))}
               </div>
             </div>
+          )}
+        </section>
 
-            <button
-              type="button"
-              onClick={() => {
-                setShowTrace(true);
-                if (selectedId === TOPICS[0].id) setCompletedFirstRound(true);
-              }}
-              className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-            >
-              {showTrace ? "Thinking Trace Ready" : "Show Thinking Trace"}
-            </button>
+        {/* MODE A: MuteMind (Screens 1, 2 & 3) */}
+        {appMode === "mutemind" ? (
+          <>
+            <MuteMindWorkspace
+              key={selectedId}
+              topic={topic}
+              fadeL3={fadeL3}
+              onSnapshotChange={setSnap}
+            />
+
+            {snap.scans > 0 && (
+              <section className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    Confidence after (1–5):
+                  </span>
+                  <div className="flex gap-1">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setConfAfter(n)}
+                        className={`h-7 w-7 rounded-lg text-xs font-bold transition ${
+                          confAfter === n
+                            ? "bg-slate-900 text-white"
+                            : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
+                        }`}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTrace(true);
+                    if (selectedId === TOPICS[0].id) {
+                      setCompletedFirstRound(true);
+                    }
+                  }}
+                  className="rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  {showTrace ? "Thinking Trace Ready" : "Show Thinking Trace"}
+                </button>
+              </section>
+            )}
+
+            {showTrace && (
+              <ThinkingTraceCard
+                dilemmaLabel={topic.label}
+                firstDraft={snap.firstDraft}
+                finalDraft={snap.finalDraft}
+                marksFixed={snap.marksFixed}
+                marksDisagreed={snap.marksDisagreed}
+                marksOpen={snap.marksOpen}
+                disagreeReasons={snap.disagreeReasons}
+                confBefore={confBefore}
+                confAfter={confAfter}
+                helpLevel={snap.helpLevel}
+                l3Faded={fadeL3}
+              />
+            )}
+          </>
+        ) : (
+          /* MODE B: Normal Chat AI (Baseline Comparison on Homepage) */
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+            <div className="mb-2 flex items-center justify-between">
+              <p className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+                Normal Chat AI (Standard Paragraph Mode)
+              </p>
+              {chatMessages.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setChatMessages([])}
+                  className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
+                >
+                  Clear chat
+                </button>
+              )}
+            </div>
+
+            <div className="max-h-72 space-y-2.5 overflow-y-auto rounded-xl border border-slate-100 bg-slate-50 p-3">
+              {chatMessages.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  Ask Normal Chat AI anything about this dilemma to compare how
+                  a standard paragraph-writing chatbot feels vs. MuteMind&apos;s
+                  marks-only mode.
+                </p>
+              ) : (
+                chatMessages.map((m, idx) => (
+                  <div
+                    key={idx}
+                    className={`rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
+                      m.role === "user"
+                        ? "ml-6 bg-slate-900 text-white"
+                        : "mr-6 border border-slate-200 bg-white text-slate-800"
+                    }`}
+                  >
+                    {m.content}
+                  </div>
+                ))
+              )}
+              {chatLoading && (
+                <div className="inline-flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-500">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  Thinking...
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleSendChat} className="mt-2.5 flex gap-2">
+              <input
+                type="text"
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                placeholder="Ask Normal Chat AI about this dilemma..."
+                className="flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2 text-sm text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={chatLoading || !chatInput.trim()}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-45"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send
+              </button>
+            </form>
+
+            {chatError && (
+              <p className="mt-2 text-xs font-medium text-red-600">
+                {chatError}
+              </p>
+            )}
           </section>
-        )}
-
-        {/* Screen 3: One-Screen Thinking Trace */}
-        {showTrace && (
-          <ThinkingTraceCard
-            dilemmaLabel={topic.label}
-            firstDraft={snap.firstDraft}
-            finalDraft={snap.finalDraft}
-            marksFixed={snap.marksFixed}
-            marksDisagreed={snap.marksDisagreed}
-            marksOpen={snap.marksOpen}
-            disagreeReasons={snap.disagreeReasons}
-            confBefore={confBefore}
-            confAfter={confAfter}
-            helpLevel={snap.helpLevel}
-            l3Faded={fadeL3}
-          />
         )}
       </main>
     </div>
