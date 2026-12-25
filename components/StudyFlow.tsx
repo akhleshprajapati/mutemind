@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { TOPICS, TRANSFER_QUESTION } from "@/lib/topics";
-import { cleanUserDraft, detectDraftLeak, hasMeaningfulEdit } from "@/lib/draftClean";
+import { cleanUserDraft, detectChatAiPaste, detectDraftLeak, detectPromptLeakOnly, hasMeaningfulEdit } from "@/lib/draftClean";
 import MuteMindWorkspace, { MuteMindSnapshot } from "./MuteMindWorkspace";
 import ThinkingTraceCard from "./ThinkingTraceCard";
 
@@ -422,7 +422,7 @@ export default function StudyFlow() {
   const transferClean = cleanUserDraft(transferAnswer, TRANSFER_QUESTION.prompt);
 
   function handleChatDraftBlur() {
-    const leak = detectDraftLeak(chatFinalDraft, chatTopic.prompt, assistantReplies);
+    const leak = detectPromptLeakOnly(chatFinalDraft, chatTopic.prompt);
     if (!chatFirstDraft && countWords(chatCleanFinal) >= 15 && !leak) {
       setChatFirstDraft(chatCleanFinal);
     }
@@ -433,9 +433,13 @@ export default function StudyFlow() {
   const mmWords = countWords(mmCleanFinal);
   const transferWords = countWords(transferClean);
 
+  const chatAiPasted =
+    countWords(chatFinalDraft) >= 8
+      ? detectChatAiPaste(chatFinalDraft, assistantReplies)
+      : false;
   const chatLeak =
     countWords(chatFinalDraft) >= 8
-      ? detectDraftLeak(chatFinalDraft, chatTopic.prompt, assistantReplies)
+      ? detectPromptLeakOnly(chatFinalDraft, chatTopic.prompt)
       : null;
   const mmLeak =
     countWords(mmSnap.finalDraft) >= 8
@@ -450,7 +454,7 @@ export default function StudyFlow() {
   if (!chatRatings.confBefore) chatMissing.push("pre-confidence");
   if (chatTurns < 1) chatMissing.push("at least 1 message to Chat AI");
   if (chatWords < 15) chatMissing.push("3–5 sentence answer (15+ words)");
-  if (chatLeak) chatMissing.push("your own wording (remove pasted prompt/AI text)");
+  if (chatLeak) chatMissing.push("your answer (remove pasted dilemma prompt)");
   if (!chatRatings.confAfter || !chatRatings.autonomy || !chatRatings.effort) {
     chatMissing.push("all 3 quick ratings below");
   }
@@ -551,6 +555,7 @@ export default function StudyFlow() {
       chat_final_draft: chatCleanFinal,
       chat_words: chatWords,
       chat_revised: chatRevised ? "YES" : "NO",
+      chat_ai_pasted: chatAiPasted ? "YES" : "NO",
       chat_turns: chatTurns,
       chat_sec: chatSec,
       chat_conf_before: chatRatings.confBefore,
@@ -777,7 +782,7 @@ export default function StudyFlow() {
                         className={`rounded-xl px-3.5 py-2.5 text-sm leading-relaxed ${
                           m.role === "user"
                             ? "ml-6 bg-slate-900 text-white"
-                            : "mr-6 select-none border border-slate-200 bg-white text-slate-800"
+                            : "mr-6 border border-slate-200 bg-white text-slate-800"
                         }`}
                       >
                         {m.content}
@@ -836,7 +841,7 @@ export default function StudyFlow() {
                   onChange={(e) => handleChatDraftChange(e.target.value)}
                   onBlur={handleChatDraftBlur}
                   rows={4}
-                  placeholder="Write your own 3–5 sentence final answer here (don't paste AI text)..."
+                  placeholder="Write your final 3–5 sentence answer here..."
                   className="w-full resize-y rounded-xl border border-slate-200 bg-slate-50/50 p-3 text-sm leading-relaxed text-slate-900 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
                 {chatLeak && (
